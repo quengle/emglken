@@ -164,6 +164,36 @@ target_compile_definitions(taylor PRIVATE QUENGLE $<$<COMPILE_LANGUAGE:C>:_XOPEN
 target_compile_options(taylor PRIVATE $<$<COMPILE_LANGUAGE:C>:-include ${CMAKE_CURRENT_SOURCE_DIR}/src/quengle-stdio.h>
     -Wno-implicit-function-declaration)
 
+# quengle: plus, spatterlight's (scott adams graphic adventures plus: questprobe spider-man and fantastic four,
+# buckaroo banzai, claymorgue plus; GPL-2 as scott). autosave in restorestate.c (QUENGLE), stdio over glk by
+# quengle-stdio.h
+add_executable(plus)
+add_sources(plus "${GT}plus/"
+    SRCS plusmain.c animations.c apple2detect.c atari8detect.c c64detect.c companionfile.c dumpactions.c
+    extracommands.c gameinfo.c graphics.c loaddatabase.c opcodes.c parseinput.c restorestate.c sagadraw_glue.c
+    stdetect.c stdraw.c)
+add_sources(plus "${GT}common_utils/"
+    SRCS common_file_utils.c common_utils.c companion_search.c layouttext.c memory_allocation.c randomness.c)
+add_sources(plus "${GT}readwoz/" SRCS ciderpress.c woz2nib.c)
+add_sources(plus "${GT}common_sagadraw/" SRCS apple2draw.c c64a8draw.c gm_artifact.c pcdraw.c)
+add_sources(plus "${GT}c64diskimage/" SRCS c64diskimage.c)
+emglken_vm(plus)
+set_property(TARGET plus PROPERTY C_STANDARD 11)
+target_compile_definitions(plus PRIVATE QUENGLE _XOPEN_SOURCE=600)
+target_compile_options(plus PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/src/quengle-stdio.h
+    -Wno-implicit-function-declaration)
+
+# quengle: agility (agt; GPL-2 as scott). autosave in agil.c (QUENGLE); stdio over glk by quengle-stdio.h, writes too
+# (QUENGLE_STDIO_WRITE: save files, os_glk.c)
+add_executable(agility)
+add_sources(agility "${GT}agility/"
+    SRCS agtread.c gamedata.c util.c agxfile.c auxfile.c filename.c parser.c exec.c runverb.c metacommand.c
+    savegame.c debugcmd.c agil.c token.c disassemble.c object.c interface.c os_glk.c)
+emglken_vm(agility)
+target_compile_definitions(agility PRIVATE QUENGLE QUENGLE_STDIO_WRITE GLK POSIX)
+target_compile_options(agility PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/src/quengle-stdio.h
+    -Wno-implicit-function-declaration -Wno-int-conversion)
+
 # quengle: level 9 (GPL-2, as magnetic and scott). autosave in level9.c (QUENGLE), stdio over glk by quengle-stdio.h
 add_executable(level9)
 add_sources(level9 "${GT}level9/" SRCS level9.c bitmap.c)
