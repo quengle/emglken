@@ -105,31 +105,38 @@ target_compile_options(magnetic PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/src
 set(GT "garglk/terps/")
 add_executable(scott)
 add_sources(scott "${GT}scott/"
-    SRCS scott.c bsd.c detect_game.c parser.c restore_state.c scott_actions.c scott_display.c scott_game_info.c
-    scott_meta.c title_image.c
-    ai_uk/c64decrunch.c ai_uk/decompress_text.c ai_uk/game_specific.c ai_uk/gremlins.c ai_uk/hulk.c
-    ai_uk/line_drawing.c ai_uk/ringbuffer.c ai_uk/robin_of_sherwood.c ai_uk/sagadraw.c ai_uk/seas_of_blood.c
-    saga/apple2_vector_draw.c saga/apple2detect.c saga/atari8detect.c saga/atari_8bit_vector_draw.c saga/c64_small.c
-    saga/c64a8scott.c saga/saga.c saga/sagagraphics.c saga/vector_common.c
-    ti994a/load_ti99_4a.c ti994a/rtpi_graphics.c ti994a/ti99_4a_terp.c ti994a/ti99_disk.c ti994a/unzip_in_mem.c)
-add_sources(scott "${GT}scott/saga/" SRCS)
-add_sources(scott "${GT}scott/ai_uk/" SRCS)
-add_sources(scott "${GT}scott/ti994a/" SRCS)
+    SRCS
+    bsd.c containers/c64_small.c containers/dos_images.c containers/scott_apple2detect.c
+    containers/scott_atari8detect.c containers/scott_c64detect.c containers/ti99_disk.c containers/unzip_in_mem.c
+    containers/us_companion.c containers/zxdetect.c detect_game.c games/adventureland.c games/closeups.c
+    games/game_dispatch.c games/game_specific.c games/gremlins.c games/hulk.c games/robin_of_sherwood.c
+    games/seas_of_blood.c games/secret_mission.c games/sysmess_maps.c games/us_display.c
+    graphics/apple2_vector_draw.c graphics/atari_8bit_vector_draw.c graphics/c64a8scott.c graphics/line_drawing.c
+    graphics/ringbuffer.c graphics/rtpi_graphics.c graphics/sagadraw.c graphics/sagagraphics.c
+    graphics/vector_common.c loaders/decompress_text.c loaders/rtpi_loader.c loaders/scottfree_loader.c
+    loaders/ti99_4a_loader.c loaders/uk_loader.c loaders/us_loader.c restore_state.c scott.c scott_actions.c
+    scott_database.c scott_display.c scott_game_info.c scott_main.c scott_meta.c scott_parser.c
+    ti994a/ti99_4a_terp.c title_image.c)
+foreach(dir containers loaders graphics games ti994a)
+    add_sources(scott "${GT}scott/${dir}/" SRCS)
+endforeach()
+add_sources(scott "${GT}taylor/" SRCS)
 add_sources(scott "${GT}common_sagadraw/" SRCS gm_vector.c apple2draw.c c64a8draw.c gm_artifact.c pcdraw.c)
 add_sources(scott "${GT}common_utils/"
-    SRCS common_file_utils.c common_utils.c companion_search.c layouttext.c memory_allocation.c randomness.c)
+    SRCS common_file_utils.c common_utils.c companion_search.c dsk_image.c layouttext.c memory_allocation.c randomness.c)
 add_sources(scott "${GT}readwoz/" SRCS ciderpress.c woz2nib.c)
 add_sources(scott "${GT}aiukgraphics/" SRCS aiukpalette.c irmak.c taylordraw.c)
 add_sources(scott "${GT}decompressz80/" SRCS alkatraz.c tapetzx.c z80snap.c zxscreen.c)
 add_sources(scott "${GT}common_zxscreen/" SRCS zx_title.c)
 add_sources(scott "${GT}c64diskimage/" SRCS c64diskimage.c)
 add_sources(scott "${GT}unp64/"
-    SRCS 6502_emu.cpp exo_util.cpp unp64.cpp scanners/abuze_crunch.cpp scanners/action_packer.cpp scanners/ar.cpp
-    scanners/byte_boiler.cpp scanners/caution.cpp scanners/ccs.cpp scanners/cruel.cpp scanners/eca.cpp
-    scanners/exomizer.cpp scanners/expert.cpp scanners/final_super_comp.cpp scanners/intros.cpp
-    scanners/master_compressor.cpp scanners/megabyte.cpp scanners/mr_cross.cpp scanners/mr_z.cpp
-    scanners/pu_crunch.cpp scanners/scanners.cpp scanners/section8.cpp scanners/tbc_multicomp.cpp
-    scanners/tcs_crunch.cpp scanners/time_cruncher.cpp scanners/xtc.cpp)
+    SRCS
+    6502_emu.c exo_util.c scanners/abuze_crunch.c scanners/action_packer.c scanners/ar.c scanners/byte_boiler.c
+    scanners/caution.c scanners/ccs.c scanners/cruel.c scanners/eca.c scanners/exomizer.c scanners/expert.c
+    scanners/final_super_comp.c scanners/intros.c scanners/master_compressor.c scanners/mc_cracken.c
+    scanners/megabyte.c scanners/mr_cross.c scanners/mr_z.c scanners/pu_crunch.c scanners/scanners.c
+    scanners/section8.c scanners/tbc_multicomp.c scanners/tcs_crunch.c scanners/time_cruncher.c scanners/xtc.c
+    unp64.c)
 emglken_vm(scott)
 set_property(TARGET scott PROPERTY CXX_STANDARD 17)
 set_property(TARGET scott PROPERTY C_STANDARD 11)
@@ -145,18 +152,19 @@ add_sources(taylor "${GT}taylor/"
     SRCS actions.c alkatraz_screen.c animations.c c64decrunch.c decrypttotloader.c extracommands.c extracttape.c
     gameinfo.c gameload.c graphics.c loading_screen.c parseinput.c player.c restorestate.c textoutput.c ui.c)
 add_sources(taylor "${GT}common_utils/"
-    SRCS common_file_utils.c common_utils.c companion_search.c layouttext.c memory_allocation.c randomness.c)
+    SRCS common_file_utils.c common_utils.c companion_search.c dsk_image.c layouttext.c memory_allocation.c randomness.c)
 add_sources(taylor "${GT}aiukgraphics/" SRCS aiukpalette.c irmak.c taylordraw.c)
 add_sources(taylor "${GT}decompressz80/" SRCS alkatraz.c tapetzx.c z80snap.c zxscreen.c)
 add_sources(taylor "${GT}common_zxscreen/" SRCS zx_title.c)
 add_sources(taylor "${GT}c64diskimage/" SRCS c64diskimage.c)
 add_sources(taylor "${GT}unp64/"
-    SRCS 6502_emu.cpp exo_util.cpp unp64.cpp scanners/abuze_crunch.cpp scanners/action_packer.cpp scanners/ar.cpp
-    scanners/byte_boiler.cpp scanners/caution.cpp scanners/ccs.cpp scanners/cruel.cpp scanners/eca.cpp
-    scanners/exomizer.cpp scanners/expert.cpp scanners/final_super_comp.cpp scanners/intros.cpp
-    scanners/master_compressor.cpp scanners/megabyte.cpp scanners/mr_cross.cpp scanners/mr_z.cpp
-    scanners/pu_crunch.cpp scanners/scanners.cpp scanners/section8.cpp scanners/tbc_multicomp.cpp
-    scanners/tcs_crunch.cpp scanners/time_cruncher.cpp scanners/xtc.cpp)
+    SRCS
+    6502_emu.c exo_util.c scanners/abuze_crunch.c scanners/action_packer.c scanners/ar.c scanners/byte_boiler.c
+    scanners/caution.c scanners/ccs.c scanners/cruel.c scanners/eca.c scanners/exomizer.c scanners/expert.c
+    scanners/final_super_comp.c scanners/intros.c scanners/master_compressor.c scanners/mc_cracken.c
+    scanners/megabyte.c scanners/mr_cross.c scanners/mr_z.c scanners/pu_crunch.c scanners/scanners.c
+    scanners/section8.c scanners/tbc_multicomp.c scanners/tcs_crunch.c scanners/time_cruncher.c scanners/xtc.c
+    unp64.c)
 emglken_vm(taylor)
 set_property(TARGET taylor PROPERTY CXX_STANDARD 17)
 set_property(TARGET taylor PROPERTY C_STANDARD 11)
@@ -173,7 +181,7 @@ add_sources(plus "${GT}plus/"
     extracommands.c gameinfo.c graphics.c loaddatabase.c opcodes.c parseinput.c restorestate.c sagadraw_glue.c
     stdetect.c stdraw.c)
 add_sources(plus "${GT}common_utils/"
-    SRCS common_file_utils.c common_utils.c companion_search.c layouttext.c memory_allocation.c randomness.c)
+    SRCS common_file_utils.c common_utils.c companion_search.c dsk_image.c layouttext.c memory_allocation.c randomness.c)
 add_sources(plus "${GT}readwoz/" SRCS ciderpress.c woz2nib.c)
 add_sources(plus "${GT}common_sagadraw/" SRCS apple2draw.c c64a8draw.c gm_artifact.c pcdraw.c)
 add_sources(plus "${GT}c64diskimage/" SRCS c64diskimage.c)
