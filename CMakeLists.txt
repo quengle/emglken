@@ -264,8 +264,9 @@ target_link_options(scare PRIVATE --use-port=zlib)
 
 add_executable(tads)
 add_sources(tads "tads/glk/"
-    SRCS memicmp.c osbuffer.c osemglken.c osextra.c osglk.c osglkban.c osmisc.c osparse.c
-    osportable.cc t23run.cpp t2askf.c t2indlg.c t3askf.cpp t3indlg.cpp vmuni_cs.cpp)
+    SRCS memicmp.c osbuffer.c osemglken.c osextra.c osglk.c osglkban.c osglkpage.c osglktagban.c oshtml.c
+    oshtml_banner.c oshtml_scan.c osmisc.c osparse.c osportable.cc osres.c ossound.c osstyles.c quengle_glk.c
+    t23run.cpp t2askf.c t2indlg.c t3askf.cpp t3indlg.cpp vmuni_cs.cpp)
 add_sources(tads "tads/tads2/"
     SRCS argize.c bif.c bifgdum.c cmap.c cmd.c dat.c dbgtr.c errmsg.c execmd.c
     fio.c fioxor.c getstr.c ler.c linfdum.c lst.c mch.c mcm.c mcs.c obj.c oem.c
@@ -287,11 +288,12 @@ add_sources(tads "tads/tads3/"
     vmpoolim.cpp vmregex.cpp vmrun.cpp vmrunsym.cpp vmsa.cpp vmsave.cpp vmsort.cpp
     vmsortv.cpp vmsrcf.cpp vmstack.cpp vmstr.cpp vmstrbuf.cpp vmstrcmp.cpp
     vmtmpfil.cpp vmtobj.cpp vmtype.cpp vmtypedh.cpp vmtz.cpp vmtzobj.cpp
-    vmundo.cpp vmvec.cpp vmconnom.cpp)
+    vmundo.cpp vmvec.cpp vmconhtm.cpp)
 emglken_vm(tads)
+target_include_directories(tads PRIVATE tads tads/glk tads/tads2 tads/tads3)
 set_property(TARGET tads PROPERTY CXX_STANDARD 11)
-target_compile_definitions(tads PRIVATE EMGLKEN GLK GLK_TIMERS GLK_UNICODE NO_T2_COPYRIGHT_NOTICE
-    OSNOUI_OMIT_OS_FPRINT OSNOUI_OMIT_OS_FPRINTZ RUNTIME TC_TARGET_T3 VMGLOB_STRUCT)
+target_compile_definitions(tads PRIVATE EMGLKEN SPATTERLIGHT GLK_TIMERS GLK_UNICODE NO_T2_COPYRIGHT_NOTICE
+    OSNOUI_OMIT_IS_FILE_ABSOLUTE OSNOUI_OMIT_OS_FPRINT OSNOUI_OMIT_OS_FPRINTZ RUNTIME TC_TARGET_T3 VMGLOB_STRUCT)
 target_compile_options(tads PRIVATE -Wno-deprecated-register -Wno-logical-not-parentheses -Wno-pointer-sign -Wno-string-concatenation)
 #target_link_options(tads PRIVATE -sASYNCIFY_ADVISE)
 #target_link_options(tads PRIVATE -sASYNCIFY_REMOVE=@${CMAKE_CURRENT_LIST_DIR}/src/asyncify-remove-list-tads.txt)
