@@ -12,6 +12,8 @@
 /* wrapped below: the colours go to glk too */
 #define hugo_settextcolor heglk_settextcolor
 #define hugo_setbackcolor heglk_setbackcolor
+/* wrapped below: the command in the game's input colour */
+#define hugo_getline heglk_getline
 #define heglk_get_linelength heglk_get_linelength_orig
 #define heglk_get_screenheight heglk_get_screenheight_orig
 /* text in floating windows (see quengle_print below) */
@@ -34,6 +36,7 @@
 #undef hugo_settextwindow
 #undef hugo_settextcolor
 #undef hugo_setbackcolor
+#undef hugo_getline
 
 glui32 quengle_add_image(const unsigned char *buf, glui32 len);
 glui32 quengle_add_sound(const unsigned char *buf, glui32 len);
@@ -112,6 +115,20 @@ void hugo_setbackcolor(int c)
 {
 	heglk_setbackcolor(c);
 	glk_bg = c;
+	quengle_colors();
+}
+
+/* heglk prints the prompt and takes the line in the text colour: the line in the input colour (the third of hugo's
+   color; the engine sets it to the text colour when unset) */
+void hugo_getline(char *prmpt)
+{
+	if (currentwin == NULL) glk_set_window(currentwin = mainwin);
+	glk_put_string(prmpt);
+	int fg = glk_fg;
+	glk_fg = icolor;
+	quengle_colors();
+	heglk_getline("");
+	glk_fg = fg;
 	quengle_colors();
 }
 
