@@ -9,6 +9,9 @@
 #define hugo_clearfullscreen heglk_clearfullscreen
 #define hugo_clearwindow heglk_clearwindow
 #define hugo_settextwindow heglk_settextwindow
+/* wrapped below: the colours go to glk too */
+#define hugo_settextcolor heglk_settextcolor
+#define hugo_setbackcolor heglk_setbackcolor
 #define heglk_get_linelength heglk_get_linelength_orig
 #define heglk_get_screenheight heglk_get_screenheight_orig
 /* text in floating windows (see quengle_print below) */
@@ -29,6 +32,8 @@
 #undef hugo_clearfullscreen
 #undef hugo_clearwindow
 #undef hugo_settextwindow
+#undef hugo_settextcolor
+#undef hugo_setbackcolor
 
 glui32 quengle_add_image(const unsigned char *buf, glui32 len);
 glui32 quengle_add_sound(const unsigned char *buf, glui32 len);
@@ -76,6 +81,40 @@ static int window_left = 1, window_top = 1, window_right = 0x7fff, window_bottom
 /* our cursor in a floating window, 1-based. heglk drops text there (glk can't place such a window) */
 static int float_col = 1, float_row = 1;
 
+/* heglk keeps hugo's colours to itself. they go to glk as gargoyle's colours, for the text and, on a clear, the
+   window: hugo's 16 as hugor shows them (as hugo.js's overlays), its defaults (16-19, the player's) the theme's */
+static const glui32 hugo_rgb[16] = {
+	0x000000, 0x000080, 0x008000, 0x008080, 0x800000, 0x800080, 0x808000, 0xc0c0c0,
+	0x808080, 0x0000ff, 0x00ff00, 0x00ffff, 0xff0000, 0xff00ff, 0xffff00, 0xffffff };
+static int glk_fg = 16, glk_bg = 17;
+
+static glui32 hugo_zcolor(int c)
+{
+	/* 20: the foreground's */
+	if (c == 20) c = glk_fg;
+	return c >= 0 && c < 16 ? hugo_rgb[c] : zcolor_Default;
+}
+
+static void quengle_colors(void)
+{
+	if (currentwin)
+		garglk_set_zcolors_stream(glk_window_get_stream(currentwin), hugo_zcolor(glk_fg), hugo_zcolor(glk_bg));
+}
+
+void hugo_settextcolor(int c)
+{
+	heglk_settextcolor(c);
+	glk_fg = c;
+	quengle_colors();
+}
+
+void hugo_setbackcolor(int c)
+{
+	heglk_setbackcolor(c);
+	glk_bg = c;
+	quengle_colors();
+}
+
 void hugo_settextwindow(int left, int top, int right, int bottom)
 {
 	float_col = float_row = 1;
@@ -84,6 +123,19 @@ void hugo_settextwindow(int left, int top, int right, int bottom)
 	window_right = right;
 	window_bottom = bottom;
 	heglk_settextwindow(left, top, right, bottom);
+	quengle_colors();
+
+	/* a floating window: heglk returns before measuring it, so the engine's cls put the cursor on the main
+	   screen's last row, past the window's, and its text was dropped */
+	if (inwindow && currentwin == NULL)
+	{
+		physical_windowleft = (left - 1) * FIXEDCHARWIDTH;
+		physical_windowtop = (top - 1) * FIXEDLINEHEIGHT;
+		physical_windowright = right * FIXEDCHARWIDTH - 1;
+		physical_windowbottom = bottom * FIXEDLINEHEIGHT - 1;
+		physical_windowwidth = (right - left + 1) * FIXEDCHARWIDTH;
+		physical_windowheight = (bottom - top + 1) * FIXEDLINEHEIGHT;
+	}
 
 	/* outside a window block, this is the main text area */
 	if (!inwindow)
