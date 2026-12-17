@@ -24,6 +24,7 @@
 #define hugo_playvideo heglk_playvideo
 #define hugo_stopvideo heglk_stopvideo
 #include "heglk.c"
+#include "glkstart.h"
 #undef hugo_hasvideo
 #undef hugo_playvideo
 #undef hugo_stopvideo
@@ -120,9 +121,67 @@ void hugo_setbackcolor(int c)
 
 /* heglk prints the prompt and takes the line in the text colour: the line in the input colour (the third of hugo's
    color; the engine sets it to the text colour when unset) */
+/* the game's colours beside the autosave (herun.c's): a continue doesn't run init, where games set them
+   (Cryptozookeeper's light grey on black), so it printed in the defaults below the replayed text, on the theme's
+   page. fcolor, bgcolor, icolor, default_bgcolor */
+static const char *quengle_colors_path = "/autosave/hugo-colors";
+
+static strid_t quengle_colors_stream(glui32 mode)
+{
+	frefid_t fref = glkunix_fileref_create_by_name_uncleaned(fileusage_Data | fileusage_BinaryMode,
+		(char *)quengle_colors_path, 0);
+	strid_t s = NULL;
+	if (!fref) return NULL;
+	if (mode == filemode_Write || glk_fileref_does_file_exist(fref))
+		s = glk_stream_open_file(fref, mode, 0);
+	glk_fileref_destroy(fref);
+	return s;
+}
+
+static void quengle_keep_colors(void)
+{
+	static int checked = false;
+	strid_t s;
+	char c[4];
+
+	/* the first input of a run: the file is there only when continuing (the host hands over the autosave's files) */
+	if (!checked)
+	{
+		checked = true;
+		if ((s = quengle_colors_stream(filemode_Read)) != NULL)
+		{
+			if (glk_get_buffer_stream(s, c, 4) == 4)
+			{
+				fcolor = c[0];
+				bgcolor = c[1];
+				icolor = c[2];
+				default_bgcolor = c[3];
+				/* the main window cleared in the game's background, as its init did (the host puts the replayed
+				   text back after a clear before the first command), then the current colours */
+				hugo_settextcolor(fcolor);
+				hugo_setbackcolor(default_bgcolor);
+				glk_window_clear(mainwin);
+				mainwin_bgcolor = glk_bgcolor;
+				hugo_setbackcolor(bgcolor);
+			}
+			glk_stream_close(s, NULL);
+		}
+	}
+	c[0] = fcolor;
+	c[1] = bgcolor;
+	c[2] = icolor;
+	c[3] = default_bgcolor;
+	if ((s = quengle_colors_stream(filemode_Write)) != NULL)
+	{
+		glk_put_buffer_stream(s, c, 4);
+		glk_stream_close(s, NULL);
+	}
+}
+
 void hugo_getline(char *prmpt)
 {
 	if (currentwin == NULL) glk_set_window(currentwin = mainwin);
+	quengle_keep_colors();
 	glk_put_string(prmpt);
 	int fg = glk_fg;
 	glk_fg = icolor;
