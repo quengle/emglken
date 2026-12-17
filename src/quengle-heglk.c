@@ -256,23 +256,36 @@ void hugo_print(char *a)
 	if (currentwin == NULL && inwindow)
 	{
 		glui32 cols = window_right - window_left + 1, rows = window_bottom - window_top + 1;
-		/* line by line: a run may carry its own line ends */
+		/* run by run: up to a line end or the window's edge. the engine ends a line with \r then \n, and may send
+		   neither after one that fills the width. so at the edge the cursor waits there (as a terminal's): the next
+		   character wraps, a line end ends the line, only once */
 		while (*a)
 		{
 			glui32 len = strcspn(a, "\n\r");
-			if (len && float_row >= 1 && (glui32)float_row <= rows)
+			if (len)
 			{
-				quengle_overlay_text(fraction(window_left - 1, seen_width), fraction(window_top - 1, seen_height),
-					fraction(window_right, seen_width), fraction(window_bottom, seen_height),
-					cols, rows, float_col, float_row, glk_fcolor,
-					glk_bgcolor != mainwin_bgcolor ? (glui32)glk_bgcolor + 1 : 0, glk_current_font, a, len);
+				if ((glui32)float_col > cols)
+				{
+					float_col = 1;
+					float_row++;
+				}
+				glui32 room = float_col >= 1 ? cols - float_col + 1 : 0;
+				if (len > room) len = room;
+				if (len && float_row >= 1 && (glui32)float_row <= rows)
+				{
+					quengle_overlay_text(fraction(window_left - 1, seen_width), fraction(window_top - 1, seen_height),
+						fraction(window_right, seen_width), fraction(window_bottom, seen_height),
+						cols, rows, float_col, float_row, glk_fcolor,
+						glk_bgcolor != mainwin_bgcolor ? (glui32)glk_bgcolor + 1 : 0, glk_current_font, a, len);
+				}
+				if (!len) len = strcspn(a, "\n\r");
+				float_col += len;
+				a += len;
 			}
-			float_col += len;
-			a += len;
-			if (*a)
+			else
 			{
 				float_col = 1;
-				float_row++;
+				if (*a == '\n') float_row++;
 				a++;
 			}
 		}
