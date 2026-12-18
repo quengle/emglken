@@ -9,10 +9,10 @@
 #define hugo_clearfullscreen heglk_clearfullscreen
 #define hugo_clearwindow heglk_clearwindow
 #define hugo_settextwindow heglk_settextwindow
-/* wrapped below: the colours go to glk too */
+/* wrapped below: the colors go to glk too */
 #define hugo_settextcolor heglk_settextcolor
 #define hugo_setbackcolor heglk_setbackcolor
-/* wrapped below: the command in the game's input colour */
+/* wrapped below: the command in the game's input color */
 #define hugo_getline heglk_getline
 #define heglk_get_linelength heglk_get_linelength_orig
 #define heglk_get_screenheight heglk_get_screenheight_orig
@@ -56,7 +56,8 @@ glui32 quengle_video_busy(void);
 /* pictures in a hugo `window` (title screens: logos, mugshots side by side) have no glk equivalent: glk windows
    tile, they can't sit anywhere. the display lays these over the game instead, at the window's place as a fraction
    (0-10000) of the screen size the game last read (display.screenwidth/height), which its layout maths is based
-   on. a clear removes them */
+   on: across, of its width; down, of the rows below the status window (yfraction), which keeps its own height in
+   pixels however tall the screen is. a clear removes them */
 #define OVERLAY_CLEAR 0
 #define OVERLAY_PICTURE 1
 #define OVERLAY_CLEAR_RECT 2
@@ -70,13 +71,19 @@ glui32 quengle_video_busy(void);
 /* a picture in a window over the main text (blank lines printed for it first: Future Boy!'s chapter headings):
    it belongs to the text and scrolls with it. a marker character goes into mainwin where it was drawn */
 #define OVERLAY_TEXT_PICTURE 7
+/* the color a command is typed in: id = hugo color + 1, 0 for the theme's. glk has no color for the line input
+   field itself, only for the text echoed once it's sent */
+#define OVERLAY_INPUT_COLOR 8
 #define TEXT_PICTURE_MARK 0x2063
-/* window clears carry a colour: id = hugo colour + 1 when the window's background differs from the main window's
+/* window clears carry a color: id = hugo color + 1 when the window's background differs from the main window's
    (Cryptozookeeper's purple panel), else 0 (transparent: the theme shows through) */
 
 /* the screen size the game last read (see heglk_get_linelength below) */
 static int seen_width = 80, seen_height = 25;
+/* the status window's rows in that reading */
+static int seen_status = 0;
 static glui32 fraction(int pos, int size);
+static glui32 yfraction(int row);
 static void quengle_keep_sound(void);
 static void quengle_resume_sound(void);
 static glui32 main_rect[4] = { 0, 0, 10000, 10000 };
@@ -93,7 +100,7 @@ static int window_left = 1, window_top = 1, window_right = 0x7fff, window_bottom
 /* our cursor in a floating window, 1-based. heglk drops text there (glk can't place such a window) */
 static int float_col = 1, float_row = 1;
 
-/* heglk keeps hugo's colours to itself. they go to glk as gargoyle's colours, for the text and, on a clear, the
+/* heglk keeps hugo's colors to itself. they go to glk as gargoyle's colors, for the text and, on a clear, the
    window: hugo's 16 as hugor shows them (as hugo.js's overlays), its defaults (16-19, the player's) the theme's */
 static const glui32 hugo_rgb[16] = {
 	0x000000, 0x000080, 0x008000, 0x008080, 0x800000, 0x800080, 0x808000, 0xc0c0c0,
@@ -127,15 +134,15 @@ void hugo_setbackcolor(int c)
 	quengle_colors();
 }
 
-/* heglk prints the prompt and takes the line in the text colour: the line in the input colour (the third of hugo's
-   color; the engine sets it to the text colour when unset) */
-/* the game's colours beside the autosave (herun.c's): a continue doesn't run init, where games set them
-   (Cryptozookeeper's light grey on black), so it printed in the defaults below the replayed text, on the theme's
+/* heglk prints the prompt and takes the line in the text color: the line in the input color (the third of hugo's
+   color; the engine sets it to the text color when unset) */
+/* the game's colors beside the autosave (herun.c's): a continue doesn't run init, where games set them
+   (Cryptozookeeper's light gray on black), so it printed in the defaults below the replayed text, on the theme's
    page. fcolor, bgcolor, icolor, default_bgcolor */
 static const char *quengle_colors_path = "/autosave/hugo-colors";
 
 /* the status window as last printed, beside the autosave too: a continue opens it again with these rows, as the
-   game would draw it at its next turn. its height and width, then a character and its colours per cell */
+   game would draw it at its next turn. its height and width, then a character and its colors per cell */
 static const char *quengle_status_path = "/autosave/hugo-status";
 #define STATUS_ROWS 8
 #define STATUS_COLS 255
@@ -229,7 +236,7 @@ void quengle_resumed(void)
 			icolor = c[2];
 			default_bgcolor = c[3];
 			/* the main window cleared in the game's background, as its init did (the host puts the replayed
-			   text back after a clear before the first command), then the current colours */
+			   text back after a clear before the first command), then the current colors */
 			hugo_settextcolor(fcolor);
 			hugo_setbackcolor(default_bgcolor);
 			glk_window_clear(mainwin);
@@ -259,7 +266,7 @@ void quengle_resumed(void)
 			if (secondwin)
 			{
 				strid_t out = glk_window_get_stream(secondwin);
-				/* cleared in the bar's colour first, as the game clears it: what's past the last whole column too */
+				/* cleared in the bar's color first, as the game clears it: what's past the last whole column too */
 				garglk_set_zcolors_stream(out, hugo_zcolor(status_cells[0][0].fg), hugo_zcolor(status_cells[0][0].bg));
 				glk_window_clear(secondwin);
 				for (glui32 r = 0; r < rows; r++)
@@ -318,6 +325,13 @@ void hugo_getline(char *prmpt)
 	int fg = glk_fg;
 	glk_fg = icolor;
 	quengle_colors();
+	static glui32 input_color = (glui32)-1;
+	glui32 c = icolor >= 0 && icolor < 16 ? (glui32)icolor + 1 : 0;
+	if (c != input_color)
+	{
+		quengle_overlay(OVERLAY_INPUT_COLOR, c, 0, 0, 0, 0);
+		input_color = c;
+	}
 	heglk_getline("");
 	glk_fg = fg;
 	quengle_colors();
@@ -353,8 +367,8 @@ void hugo_settextwindow(int left, int top, int right, int bottom)
 		   moves to this rect */
 		if (currentwin == NULL) glk_set_window(currentwin = mainwin);
 		if (bottom - top > 3) text_top = top;
-		glui32 r[4] = { fraction(left - 1, seen_width), fraction(top - 1, seen_height),
-			fraction(right, seen_width), fraction(bottom, seen_height) };
+		glui32 r[4] = { fraction(left - 1, seen_width), yfraction(top - 1),
+			fraction(right, seen_width), yfraction(bottom) };
 		if (memcmp(r, main_rect, sizeof r))
 		{
 			memcpy(main_rect, r, sizeof r);
@@ -387,7 +401,13 @@ int heglk_get_screenheight(void)
 	static int whole = 0;
 	if (!secondwin && !auxwin) whole = h;
 	else if (whole && abs(h - whole) <= 2) h = whole;
-	if (h > 0) seen_height = h;
+	if (h > 0)
+	{
+		glui32 status = 0;
+		if (secondwin) glk_window_get_size(secondwin, NULL, &status);
+		seen_height = h;
+		seen_status = (int)status < h ? (int)status : 0;
+	}
 	return h;
 }
 
@@ -398,11 +418,18 @@ static glui32 fraction(int pos, int size)
 	return (glui32)((long long)pos * 10000 / size);
 }
 
+/* a row boundary (0-based) as a fraction of the rows below the status window: the display maps it into what's below
+   that window, at any height */
+static glui32 yfraction(int row)
+{
+	return fraction(row - seen_status, seen_height - seen_status);
+}
+
 static void quengle_overlay_rect(glui32 op, glui32 id)
 {
 	quengle_overlay(op, id,
-		fraction(window_left - 1, seen_width), fraction(window_top - 1, seen_height),
-		fraction(window_right, seen_width), fraction(window_bottom, seen_height));
+		fraction(window_left - 1, seen_width), yfraction(window_top - 1),
+		fraction(window_right, seen_width), yfraction(window_bottom));
 }
 
 void hugo_clearfullscreen(void)
@@ -415,7 +442,7 @@ void hugo_clearfullscreen(void)
 
 void hugo_clearwindow(void)
 {
-	/* only floating windows get a colour: a real glk window (the status line) shows its own */
+	/* only floating windows get a color: a real glk window (the status line) shows its own */
 	if (inwindow) quengle_overlay_rect(OVERLAY_CLEAR_RECT,
 		currentwin == NULL && glk_bgcolor != mainwin_bgcolor ? (glui32)glk_bgcolor + 1 : 0);
 	else quengle_overlay(OVERLAY_CLEAR, 0, 0, 0, 0, 0);
@@ -447,7 +474,7 @@ void hugo_settextpos(int x, int y)
 	heglk_settextpos(x, y);
 }
 
-/* text for a floating window goes to the display as a run at our cursor, with its colours and font; the display
+/* text for a floating window goes to the display as a run at our cursor, with its colors and font; the display
    draws it in the frame buffer on the window's grid of cells */
 void hugo_print(char *a)
 {
@@ -471,8 +498,8 @@ void hugo_print(char *a)
 				if (len > room) len = room;
 				if (len && float_row >= 1 && (glui32)float_row <= rows)
 				{
-					quengle_overlay_text(fraction(window_left - 1, seen_width), fraction(window_top - 1, seen_height),
-						fraction(window_right, seen_width), fraction(window_bottom, seen_height),
+					quengle_overlay_text(fraction(window_left - 1, seen_width), yfraction(window_top - 1),
+						fraction(window_right, seen_width), yfraction(window_bottom),
 						cols, rows, float_col, float_row, glk_fcolor,
 						glk_bgcolor != mainwin_bgcolor ? (glui32)glk_bgcolor + 1 : 0, glk_current_font, a, len);
 				}
