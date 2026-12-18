@@ -126,10 +126,60 @@ void hugo_setbackcolor(int c)
    page. fcolor, bgcolor, icolor, default_bgcolor */
 static const char *quengle_colors_path = "/autosave/hugo-colors";
 
-static strid_t quengle_colors_stream(glui32 mode)
+/* the status window as last printed, beside the autosave too: a continue opens it again with these rows, as the
+   game would draw it at its next turn. its height and width, then a character and its colours per cell */
+static const char *quengle_status_path = "/autosave/hugo-status";
+#define STATUS_ROWS 8
+#define STATUS_COLS 255
+struct status_cell { char ch, fg, bg; };
+static struct status_cell status_cells[STATUS_ROWS][STATUS_COLS];
+static int status_col = 1, status_row = 1;
+/* the last print ended a line with \r: a \n right after it is the same line end (heglk prints one) */
+static int status_after_cr = false;
+
+static void status_clear(void)
+{
+	for (int r = 0; r < STATUS_ROWS; r++)
+		for (int c = 0; c < STATUS_COLS; c++)
+			status_cells[r][c] = (struct status_cell){ ' ', (char)glk_fg, (char)glk_bg };
+	status_col = status_row = 1;
+	status_after_cr = false;
+}
+
+/* what the game prints in the status window, cell by cell as the grid takes it */
+static void status_print(const char *a)
+{
+	glui32 cols = 0;
+	glk_window_get_size(secondwin, &cols, NULL);
+	for (; *a; a++)
+	{
+		if (*a == '\n' && status_after_cr)
+		{
+			status_after_cr = false;
+			continue;
+		}
+		status_after_cr = *a == '\r';
+		if (*a == '\n' || *a == '\r')
+		{
+			status_col = 1;
+			status_row++;
+			continue;
+		}
+		if ((glui32)status_col > cols)
+		{
+			status_col = 1;
+			status_row++;
+		}
+		if (status_row >= 1 && status_row <= STATUS_ROWS && status_col >= 1 && status_col <= STATUS_COLS)
+			status_cells[status_row - 1][status_col - 1] = (struct status_cell){ *a, (char)glk_fg, (char)glk_bg };
+		status_col++;
+	}
+}
+
+static strid_t quengle_beside_stream(const char *path, glui32 mode)
 {
 	frefid_t fref = glkunix_fileref_create_by_name_uncleaned(fileusage_Data | fileusage_BinaryMode,
-		(char *)quengle_colors_path, 0);
+		(char *)path, 0);
 	strid_t s = NULL;
 	if (!fref) return NULL;
 	if (mode == filemode_Write || glk_fileref_does_file_exist(fref))
@@ -149,7 +199,7 @@ void quengle_resumed(void)
 	   screen went unsent, its title drawn in the old area) */
 	memset(main_rect, 0xff, sizeof main_rect);
 
-	if ((s = quengle_colors_stream(filemode_Read)) != NULL)
+	if ((s = quengle_beside_stream(quengle_colors_path, filemode_Read)) != NULL)
 	{
 		if (glk_get_buffer_stream(s, c, 4) == 4)
 		{
@@ -167,6 +217,44 @@ void quengle_resumed(void)
 		}
 		glk_stream_close(s, NULL);
 	}
+
+	/* the status window again, opened as heglk opens it (hugo_settextwindow), with its rows */
+	if (!secondwin && (s = quengle_beside_stream(quengle_status_path, filemode_Read)) != NULL)
+	{
+		unsigned char size[2];
+		if (glk_get_buffer_stream(s, (char *)size, 2) == 2 && size[0] > 0 && size[0] <= STATUS_ROWS && size[1] > 0)
+		{
+			glui32 rows = size[0], cols = size[1];
+			for (glui32 r = 0; r < rows; r++)
+				for (glui32 c = 0; c < cols; c++)
+					if (glk_get_buffer_stream(s, (char *)&status_cells[r][c], 3) != 3) rows = 0;
+			if (rows)
+			{
+				glk_stylehint_set(wintype_TextGrid, style_Normal, stylehint_ReverseColor, 1);
+				glk_stylehint_set(wintype_TextGrid, style_Subheader, stylehint_ReverseColor, 1);
+				glk_stylehint_set(wintype_TextGrid, style_Emphasized, stylehint_ReverseColor, 1);
+				secondwin = glk_window_open(mainwin, winmethod_Above | winmethod_Fixed, rows, wintype_TextGrid, 0);
+			}
+			if (secondwin)
+			{
+				strid_t out = glk_window_get_stream(secondwin);
+				/* cleared in the bar's colour first, as the game clears it: what's past the last whole column too */
+				garglk_set_zcolors_stream(out, hugo_zcolor(status_cells[0][0].fg), hugo_zcolor(status_cells[0][0].bg));
+				glk_window_clear(secondwin);
+				for (glui32 r = 0; r < rows; r++)
+				{
+					glk_window_move_cursor(secondwin, 0, r);
+					for (glui32 c = 0; c < cols; c++)
+					{
+						struct status_cell cell = status_cells[r][c];
+						garglk_set_zcolors_stream(out, hugo_zcolor(cell.fg), hugo_zcolor(cell.bg));
+						glk_put_char_stream(out, (unsigned char)cell.ch);
+					}
+				}
+			}
+		}
+		glk_stream_close(s, NULL);
+	}
 }
 
 static void quengle_keep_colors(void)
@@ -178,9 +266,22 @@ static void quengle_keep_colors(void)
 	c[1] = bgcolor;
 	c[2] = icolor;
 	c[3] = default_bgcolor;
-	if ((s = quengle_colors_stream(filemode_Write)) != NULL)
+	if ((s = quengle_beside_stream(quengle_colors_path, filemode_Write)) != NULL)
 	{
 		glk_put_buffer_stream(s, c, 4);
+		glk_stream_close(s, NULL);
+	}
+
+	if ((s = quengle_beside_stream(quengle_status_path, filemode_Write)) != NULL)
+	{
+		glui32 cols = 0, rows = 0;
+		if (secondwin) glk_window_get_size(secondwin, &cols, &rows);
+		if (rows > STATUS_ROWS) rows = STATUS_ROWS;
+		if (cols > STATUS_COLS) cols = STATUS_COLS;
+		unsigned char size[2] = { (unsigned char)rows, (unsigned char)cols };
+		glk_put_buffer_stream(s, (char *)size, 2);
+		for (glui32 r = 0; r < rows; r++)
+			glk_put_buffer_stream(s, (char *)status_cells[r], cols * 3);
 		glk_stream_close(s, NULL);
 	}
 }
@@ -283,6 +384,7 @@ static void quengle_overlay_rect(glui32 op, glui32 id)
 void hugo_clearfullscreen(void)
 {
 	blank_lines = 0;
+	status_clear();
 	quengle_overlay(OVERLAY_CLEAR, 0, 0, 0, 0, 0);
 	heglk_clearfullscreen();
 }
@@ -294,6 +396,7 @@ void hugo_clearwindow(void)
 		currentwin == NULL && glk_bgcolor != mainwin_bgcolor ? (glui32)glk_bgcolor + 1 : 0);
 	else quengle_overlay(OVERLAY_CLEAR, 0, 0, 0, 0, 0);
 	float_col = float_row = 1;
+	if (currentwin && currentwin == secondwin) status_clear();
 	heglk_clearwindow();
 }
 
@@ -301,6 +404,11 @@ void hugo_settextpos(int x, int y)
 {
 	float_col = x;
 	float_row = y;
+	if (currentwin && currentwin == secondwin)
+	{
+		status_col = x;
+		status_row = y;
+	}
 	/* heglk takes positioned fixed-width text in the main window for a menu and opens auxwin for it, except at
 	   the bottom of the screen; closing auxwin later clears mainwin. it measures "bottom" against the whole
 	   screen, so a main area below window panels (Cryptozookeeper parks the cursor at its bottom so text scrolls
@@ -357,6 +465,7 @@ void hugo_print(char *a)
 		}
 		return;
 	}
+	if (currentwin && currentwin == secondwin) status_print(a);
 	if (currentwin == mainwin && !inwindow)
 	{
 		if (a[0] == '\n' || a[0] == '\r') blank_lines++;
