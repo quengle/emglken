@@ -23,7 +23,13 @@
 #define hugo_hasvideo heglk_hasvideo
 #define hugo_playvideo heglk_playvideo
 #define hugo_stopvideo heglk_stopvideo
+/* heglk's event waits: a music track's end is noted on its way past (quengle_glk_select). glk.h first, so its
+   own glk_select keeps its name */
+#include "glk.h"
+#define glk_select quengle_glk_select
+static void quengle_glk_select(event_t *ev);
 #include "heglk.c"
+#undef glk_select
 #include "glkstart.h"
 #undef hugo_hasvideo
 #undef hugo_playvideo
@@ -71,6 +77,8 @@ glui32 quengle_video_busy(void);
 /* the screen size the game last read (see heglk_get_linelength below) */
 static int seen_width = 80, seen_height = 25;
 static glui32 fraction(int pos, int size);
+static void quengle_keep_sound(void);
+static void quengle_resume_sound(void);
 static glui32 main_rect[4] = { 0, 0, 10000, 10000 };
 /* first row of the last main text area with room in it (a window block parks the main area off screen for its
    duration): pictures in windows below it are drawn over the text */
@@ -188,6 +196,19 @@ static strid_t quengle_beside_stream(const char *path, glui32 mode)
 	return s;
 }
 
+/* a restart (herun.c): the screen as a fresh start has it, without the status window, which the game opens again
+   at its first turn. heglk's clear leaves the window up, and its last line showed over the title */
+void quengle_restarting(void)
+{
+	if (secondwin)
+	{
+		if (currentwin == secondwin) glk_set_window(currentwin = mainwin);
+		glk_window_close(secondwin, NULL);
+		secondwin = NULL;
+	}
+	status_clear();
+}
+
 /* the game continued from its autosave (herun.c), before its first input */
 void quengle_resumed(void)
 {
@@ -255,6 +276,8 @@ void quengle_resumed(void)
 		}
 		glk_stream_close(s, NULL);
 	}
+
+	quengle_resume_sound();
 }
 
 static void quengle_keep_colors(void)
@@ -290,6 +313,7 @@ void hugo_getline(char *prmpt)
 {
 	if (currentwin == NULL) glk_set_window(currentwin = mainwin);
 	quengle_keep_colors();
+	quengle_keep_sound();
 	glk_put_string(prmpt);
 	int fg = glk_fg;
 	glk_fg = icolor;
@@ -557,6 +581,16 @@ int hugo_displaypicture(HUGO_FILE infile, long reslength)
 static schanid_t music_channel = NULL;
 static schanid_t sample_channel = NULL;
 
+/* what plays on each channel (music, sample): kept beside the autosave and started again on a continue. music
+   until it ends (a track played once: the game's notified end clears it), a sample only while it loops: one that
+   plays once was over, or nearly */
+static const char *quengle_sound_path = "/autosave/hugo-sound";
+static struct quengle_loop {
+	char file[MAX_RES_PATH], name[MAX_RES_PATH];
+	int volume;
+	char playing, loops;
+} sound_loops[2] = { { "", "", 100, false, false }, { "", "", 100, false, false } };
+
 static schanid_t quengle_channel(int music)
 {
 	schanid_t *chan = music ? &music_channel : &sample_channel;
@@ -577,7 +611,24 @@ static int quengle_play(HUGO_FILE infile, long reslength, char loop_flag, int mu
 	}
 	id = quengle_resource(infile, reslength, true);
 	if (!id) return false;
-	return glk_schannel_play_ext(chan, id, loop_flag ? (glui32)-1 : 1, 0) != 0;
+	struct quengle_loop *loop = &sound_loops[music ? 0 : 1];
+	loop->playing = music || loop_flag;
+	loop->loops = loop_flag != 0;
+	if (loop->playing)
+	{
+		/* the resource FindResource just found (heres.c) */
+		strcpy(loop->file, loaded_filename);
+		strcpy(loop->name, loaded_resname);
+	}
+	/* a track played once tells when it's over (1: the music channel's) */
+	return glk_schannel_play_ext(chan, id, loop_flag ? (glui32)-1 : 1, music && !loop_flag ? 1 : 0) != 0;
+}
+
+static void quengle_glk_select(event_t *ev)
+{
+	glk_select(ev);
+	/* val2: the notify value the track was started with. another track started meanwhile ends the first unnotified */
+	if (ev->type == evtype_SoundNotify && ev->val2 == 1) sound_loops[0].playing = false;
 }
 
 int hugo_playmusic(HUGO_FILE infile, long reslength, char loop_flag)
@@ -593,24 +644,55 @@ int hugo_playsample(HUGO_FILE infile, long reslength, char loop_flag)
 /* hugo volumes are 0-100 */
 void hugo_musicvolume(int vol)
 {
+	sound_loops[0].volume = vol;
 	schanid_t chan = quengle_channel(true);
 	if (chan) glk_schannel_set_volume(chan, (glui32)vol * 0x10000 / 100);
 }
 
 void hugo_samplevolume(int vol)
 {
+	sound_loops[1].volume = vol;
 	schanid_t chan = quengle_channel(false);
 	if (chan) glk_schannel_set_volume(chan, (glui32)vol * 0x10000 / 100);
 }
 
 void hugo_stopmusic(void)
 {
+	sound_loops[0].playing = false;
 	if (music_channel) glk_schannel_stop(music_channel);
 }
 
 void hugo_stopsample(void)
 {
+	sound_loops[1].playing = false;
 	if (sample_channel) glk_schannel_stop(sample_channel);
+}
+
+static void quengle_keep_sound(void)
+{
+	strid_t s = quengle_beside_stream(quengle_sound_path, filemode_Write);
+	if (!s) return;
+	glk_put_buffer_stream(s, (char *)sound_loops, sizeof sound_loops);
+	glk_stream_close(s, NULL);
+}
+
+/* a continue: what looped then, again */
+static void quengle_resume_sound(void)
+{
+	strid_t s = quengle_beside_stream(quengle_sound_path, filemode_Read);
+	struct quengle_loop saved[2];
+	if (!s) return;
+	glui32 got = glk_get_buffer_stream(s, (char *)saved, sizeof saved);
+	glk_stream_close(s, NULL);
+	if (got != sizeof saved) return;
+	for (int i = 0; i < 2; i++)
+	{
+		long length;
+		saved[i].file[MAX_RES_PATH - 1] = saved[i].name[MAX_RES_PATH - 1] = '\0';
+		if (!saved[i].playing || !(length = FindResource(saved[i].file, saved[i].name))) continue;
+		if (i == 0) hugo_musicvolume(saved[i].volume); else hugo_samplevolume(saved[i].volume);
+		if (i == 0) hugo_playmusic(resource_file, length, saved[i].loops); else hugo_playsample(resource_file, length, true);
+	}
 }
 
 /* video: the clip's bytes go to the display once (quengle_video_data), then play as an overlay at the current
