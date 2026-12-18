@@ -138,35 +138,42 @@ static strid_t quengle_colors_stream(glui32 mode)
 	return s;
 }
 
-static void quengle_keep_colors(void)
+/* the game continued from its autosave (herun.c), before its first input */
+void quengle_resumed(void)
 {
-	static int checked = false;
 	strid_t s;
 	char c[4];
 
-	/* the first input of a run: the file is there only when continuing (the host hands over the autosave's files) */
-	if (!checked)
+	/* the host put the layer back as the autosave had it, its main area too, over the screen this run set up
+	   before loading: the next main area the game sets is sent whatever this run took it for (a restart's whole
+	   screen went unsent, its title drawn in the old area) */
+	memset(main_rect, 0xff, sizeof main_rect);
+
+	if ((s = quengle_colors_stream(filemode_Read)) != NULL)
 	{
-		checked = true;
-		if ((s = quengle_colors_stream(filemode_Read)) != NULL)
+		if (glk_get_buffer_stream(s, c, 4) == 4)
 		{
-			if (glk_get_buffer_stream(s, c, 4) == 4)
-			{
-				fcolor = c[0];
-				bgcolor = c[1];
-				icolor = c[2];
-				default_bgcolor = c[3];
-				/* the main window cleared in the game's background, as its init did (the host puts the replayed
-				   text back after a clear before the first command), then the current colours */
-				hugo_settextcolor(fcolor);
-				hugo_setbackcolor(default_bgcolor);
-				glk_window_clear(mainwin);
-				mainwin_bgcolor = glk_bgcolor;
-				hugo_setbackcolor(bgcolor);
-			}
-			glk_stream_close(s, NULL);
+			fcolor = c[0];
+			bgcolor = c[1];
+			icolor = c[2];
+			default_bgcolor = c[3];
+			/* the main window cleared in the game's background, as its init did (the host puts the replayed
+			   text back after a clear before the first command), then the current colours */
+			hugo_settextcolor(fcolor);
+			hugo_setbackcolor(default_bgcolor);
+			glk_window_clear(mainwin);
+			mainwin_bgcolor = glk_bgcolor;
+			hugo_setbackcolor(bgcolor);
 		}
+		glk_stream_close(s, NULL);
 	}
+}
+
+static void quengle_keep_colors(void)
+{
+	strid_t s;
+	char c[4];
+
 	c[0] = fcolor;
 	c[1] = bgcolor;
 	c[2] = icolor;
