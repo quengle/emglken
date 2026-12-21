@@ -522,6 +522,21 @@ static strid_t fcb_stream(struct _fcb *fcb, glui32 mode)
     return s;
 }
 
+/* a saved game: the variables and lists as a level 9 save has them (v3 / v4), as they are or in a save of the level9
+   interpreter (quengle's before this one): sixteen bytes first, "109L" and the like, then the 256 variables, 2K of
+   lists, and what that interpreter adds. true: into workspace-shaped memory */
+#define LEVEL9_SAVE_SIZE 4880
+
+static bool saved_workspace(const unsigned char *d, glui32 size, struct _workspace *to)
+{
+    if (size == LEVEL9_SAVE_SIZE && memcmp(d, "109L", 4) == 0 && (d[8] | d[9] << 8) == listareasize) d += 16;
+    else if (size != sizeof *to) return false;
+    memcpy(to, d, sizeof *to);
+    return true;
+}
+
+static const char not_a_save[] = "That isn't a saved game of this interpreter.\n";
+
 /* ---- v2 games (int2.c): the whole state is at hand at each input, so a continue goes straight back to it */
 
 static const char autosave2_magic[8] = "QDL9V2A1";
@@ -612,17 +627,25 @@ void v2_save(void)
 
 bool v2_restore(void)
 {
-    static uint8_t memory[V2_MEMORY];
-    char magic[8];
-    bool ok;
+    static unsigned char d[LEVEL9_SAVE_SIZE + 1];
+    struct _workspace old;
+    glui32 size;
     strid_t s = save2_stream(filemode_Read);
     if (!s) return false;
-    ok = glk_get_buffer_stream(s, magic, 8) == 8 && memcmp(magic, save2_magic, 8) == 0
-        && glk_get_buffer_stream(s, (char *)memory, sizeof memory) == sizeof memory;
+    size = glk_get_buffer_stream(s, (char *)d, sizeof d);
     glk_stream_close(s, NULL);
-    if (ok) memcpy(v2_state.memory, memory, sizeof memory);
-    else prs("That isn't a saved game of this version.\n");
-    return ok;
+    if (size == 8 + sizeof v2_state.memory && memcmp(d, save2_magic, 8) == 0) {
+        memcpy(v2_state.memory, d + 8, sizeof v2_state.memory);
+        return true;
+    }
+    if (size == LEVEL9_SAVE_SIZE && saved_workspace(d, size, &old)) {
+        /* its variables count from 0 */
+        memcpy(v2_state.memory, old.vartable + 1, V2_LISTS);
+        memcpy(v2_state.memory + V2_LISTS, old.vartable + 256, listareasize);
+        return true;
+    }
+    prs(not_a_save);
+    return false;
 }
 
 /* whether the game is a v2 one, and then its whole run */
@@ -650,8 +673,19 @@ static void load_file(struct _fcb *fcb)
 {
     strid_t s = fcb_stream(fcb, filemode_Read);
     glui32 n;
+    if (!*fcb_name(fcb)) {
+        /* a saved game. none picked, or not one: the game goes on where it was (a failure would restart it) */
+        static unsigned char d[LEVEL9_SAVE_SIZE + 1];
+        if (s) {
+            n = glk_get_buffer_stream(s, (char *)d, sizeof d);
+            glk_stream_close(s, NULL);
+            if (!saved_workspace(d, n, fcb->start)) prs(not_a_save);
+        }
+        *(char *)fcb = 0;
+        return;
+    }
     if (!s) {
-        if (*fcb_name(fcb)) prs("Can't find file on disk.\n");
+        prs("Can't find file on disk.\n");
         *(char *)fcb = 1;
         return;
     }
