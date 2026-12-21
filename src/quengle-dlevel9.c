@@ -1,9 +1,10 @@
 /* quengle: a glk driver for level 9's own interpreter (dlevel9/: int.c, stint.c, pcint.c, a c translation of level 9
    computing's 68000 a-code interpreter, apache 2.0, from github.com/MikeTheTechie/Level9-Public l9dev). it stands in
    for l9dev's terminal driver.c: the interpreter calls driver(code, buffer) for its input and output. v3 and v4 game
-   data (gamedat1.dat …), with the pictures of the pc releases (n.PIC beside the game: pc1 plain, pc2 compressed).
-   autosave and continue: the game's workspace (its variables and lists, all a level 9 save holds) at the game's main
-   input, the first line it asks for in a session. a continue runs the game quietly to that input, then puts the
+   data (gamedat1.dat …), with the pictures of the pc releases (n.PIC beside the game: pc1 plain, pc2 compressed)
+   and the line drawings of the 8-bit ones (gint.c, quengle-gint.c).
+   autosave and continue: the game's workspace (its variables and lists, all a level 9 save holds) and what the
+   picture shows at the game's main input, the first line it asks for in a session. a continue runs the game quietly to that input, then puts the
    workspace back. undo is the games' own (oops: ram save and ram restore, kept here in memory) */
 
 #include <stdarg.h>
@@ -13,6 +14,7 @@
 #include "glk.h"
 #include "glkstart.h"
 #include "int.h"
+#include "quengle-gint.h"
 #include "quengle-picture.h"
 
 /* the interpreter's memory (l9dev's compramsize); its ram saves (oops) sit at the end, below autorunsize */
@@ -21,7 +23,7 @@
 #define POLL_MS 20
 
 static const char *autosave_path = "/autosave/dlevel9.sav";
-static const char autosave_magic[8] = "QDL9SAV2";
+static const char autosave_magic[8] = "QDL9SAV3";
 
 /* what driver.c defines that the interpreter uses */
 void *endmemory = NULL;
@@ -44,6 +46,13 @@ static char *game_path;
 static quengle_picture_t shown;
 static int picture_number;
 static int saved_picture;
+/* int.c's: pictures on (the games' words / pictures commands) */
+extern uint8_t textmode;
+static uint8_t saved_textmode;
+/* a line drawing showing, or saved */
+static int drawing_shown;
+static int saved_drawing;
+static unsigned char drawing[GINT_SAVED_SIZE];
 
 /* the main input: where the first line was asked for (pc into the a-code, gosub depth) */
 static int main_known;
@@ -88,6 +97,33 @@ void prs(char const *fmt, ...)
     for (char *p = text; *p; p++) put_char(*p);
 }
 
+/* ---- line drawings */
+
+/* what the game has drawn since the last input, all at once: it clears, then draws one picture or more */
+static void show_drawing(void)
+{
+    static unsigned char pixels[(GINT_WIDTH - 1) * GINT_HEIGHT];
+    glui32 palette[4];
+    int i;
+    if (continuing || !quengle_gint_screen.changed) return;
+    quengle_gint_screen.changed = false;
+    if (!glk_gestalt(gestalt_Graphics, 0)) return;
+    if (!quengle_gint_screen.drawn) {
+        /* cleared, nothing drawn: a place without a picture. (a pc release's picture isn't ours to close) */
+        if (drawing_shown) quengle_picture_close(&shown);
+        drawing_shown = 0;
+        return;
+    }
+    /* without the leftmost column, which nothing draws in */
+    for (i = 0; i < GINT_HEIGHT; i++)
+        memcpy(pixels + i * (GINT_WIDTH - 1), quengle_gint_screen.pixels + i * GINT_WIDTH + 1, GINT_WIDTH - 1);
+    for (i = 0; i < 4; i++) palette[i] = quengle_gint_palette[quengle_gint_screen.colours[i]];
+    quengle_picture_show(&shown, main_window,
+                         quengle_picture_image(pixels, GINT_WIDTH - 1, GINT_HEIGHT, palette, 4), GINT_WIDTH - 1,
+                         GINT_HEIGHT);
+    drawing_shown = 1;
+}
+
 /* ---- keys */
 
 /* a key, waiting at most ms (0: as long as it takes); 0 when none came */
@@ -95,6 +131,7 @@ static char get_key(glui32 ms)
 {
     event_t ev;
     if (continuing) return ' ';
+    show_drawing();
     glk_request_char_event(main_window);
     if (ms) glk_request_timer_events(ms);
     for (;;) {
@@ -138,25 +175,34 @@ static strid_t autosave_stream(glui32 mode)
     return s;
 }
 
-/* the part the game is on: the digit before ".dat" in the name chainprog patches */
+/* the part the game is on: the digit before ".dat" in the name chainprog patches. any other name (a snapshot's):
+   one part */
 static char current_part(void)
 {
     size_t n = strlen(game_path);
-    return n >= 5 ? game_path[n - 5] : '1';
+    char c = n >= 5 ? game_path[n - 5] : '1';
+    return c >= '1' && c <= '9' ? c : '1';
 }
 
 static void autosave(void)
 {
     strid_t s = autosave_stream(filemode_Write);
     char part = current_part();
+    int number = shown.image && !drawing_shown ? picture_number : 0;
     if (!s) return;
     glk_put_buffer_stream(s, (char *)autosave_magic, 8);
     glk_put_char_stream(s, (unsigned char)part);
     glk_put_char_stream(s, randomseed >> 8);
     glk_put_char_stream(s, randomseed & 0xff);
     glk_put_buffer_stream(s, (char *)&workspace, sizeof workspace);
-    glk_put_char_stream(s, (shown.image ? picture_number : 0) >> 8);
-    glk_put_char_stream(s, (shown.image ? picture_number : 0) & 0xff);
+    glk_put_char_stream(s, number >> 8);
+    glk_put_char_stream(s, number & 0xff);
+    glk_put_char_stream(s, textmode);
+    glk_put_char_stream(s, (unsigned char)drawing_shown);
+    if (drawing_shown) {
+        quengle_gint_pack(drawing);
+        glk_put_buffer_stream(s, (char *)drawing, sizeof drawing);
+    }
     glk_stream_close(s, NULL);
 }
 
@@ -164,17 +210,20 @@ static void autosave(void)
 static int autosave_read(void)
 {
     char magic[8];
-    int ok = 0, part, hi, lo, hi2, lo2;
+    int ok = 0, part, hi, lo, hi2, lo2, mode, drawn;
     strid_t s = autosave_stream(filemode_Read);
     if (!s) return 0;
     if (glk_get_buffer_stream(s, magic, 8) == 8 && memcmp(magic, autosave_magic, 8) == 0
         && (part = glk_get_char_stream(s)) >= '1' && part <= '9' && (hi = glk_get_char_stream(s)) >= 0
         && (lo = glk_get_char_stream(s)) >= 0
         && glk_get_buffer_stream(s, (char *)&saved_workspace, sizeof saved_workspace) == sizeof saved_workspace
-        && (hi2 = glk_get_char_stream(s)) >= 0 && (lo2 = glk_get_char_stream(s)) >= 0) {
+        && (hi2 = glk_get_char_stream(s)) >= 0 && (lo2 = glk_get_char_stream(s)) >= 0
+        && (mode = glk_get_char_stream(s)) >= 0 && (drawn = glk_get_char_stream(s)) >= 0
+        && (!drawn || glk_get_buffer_stream(s, (char *)drawing, sizeof drawing) == sizeof drawing)) {
         saved_picture = hi2 << 8 | lo2;
-        size_t n = strlen(game_path);
-        if (n >= 5) game_path[n - 5] = (char)part;
+        saved_textmode = (uint8_t)mode;
+        saved_drawing = drawn;
+        if (part != current_part()) game_path[strlen(game_path) - 5] = (char)part;
         saved_seed = (uint16_t)(hi << 8 | lo);
         ok = 1;
     }
@@ -298,6 +347,7 @@ static void show_picture(int number)
     free(d);
     if (!pixels) return;
     picture_number = number;
+    drawing_shown = 0;
     quengle_picture_show(&shown, main_window, quengle_picture_image(pixels, w, h, palette, 16), (glui32)w,
                          (glui32)h);
     free(pixels);
@@ -335,11 +385,17 @@ static void input_line(char *buffer)
             memcpy(&workspace, &saved_workspace, sizeof workspace);
             randomseed = saved_seed;
             continuing = 0;
+            textmode = saved_textmode;
             if (saved_picture) show_picture(saved_picture);
+            /* the quiet run drew the start's picture: the saved one, or none */
+            if (saved_drawing) quengle_gint_unpack(drawing);
+            else quengle_gint_screen.changed = false;
         }
+        show_drawing();
         autosave();
     }
 
+    show_drawing();
     glk_request_line_event(main_window, line, sizeof line - 1, 0);
     do {
         glk_select(&ev);
@@ -502,11 +558,17 @@ void driver(int code, void *buffer)
         if (!continuing) show_picture(b[0] << 8 | b[1]);
         break;
     }
+    case settextdcode:
+        /* pictures off (the words command) */
+        if (!continuing) quengle_picture_close(&shown);
+        drawing_shown = 0;
+        quengle_gint_screen.changed = false;
+        break;
     case testhirescode:
         *(uint16_t *)buffer = 0; /* the picture's done */
         break;
     default:
-        /* init, text mode, the picture calls (clg, line, fill, colours): pictures come later */
+        /* init and the like: nothing to do here. (line drawings come through gint.h, not as driver calls) */
         break;
     }
 }

@@ -8,6 +8,7 @@
 // first presentable version: 13/2/26
 
 #include "int.h"
+#include "gint.h"
 
 //---
 bool debug = false;
@@ -241,6 +242,10 @@ void intinitloadpics(void *freememory, void *startacode, bool startdebug) {
   val  = *address++;
   val += *address++ << 8; // wd length
   endwdp5 = wdoffset + val + 5;
+
+  // quengle: an 8-bit release's pictures come after its game data and the checksum byte
+  if (splitdata) gint_setpictures(NULL, NULL);
+  else gint_setpictures((uint8_t *)startfile + (startfile[0] | startfile[1] << 8) + 1, enddata);
 }
 
 void intinit1() {
@@ -1317,16 +1322,9 @@ void checksumgamedata() {
   }
 }
 //---
-void stopgint() {
-  // setuppictured0(0); // XXX
-  driver(taskinitdcode, intdriverbuffer);
-}
-
+// quengle: the pictures as INT.S has them (textmode set: pictures on), drawn at once by gint.c, not by a task
 void clearg() {
-  if (textmode) {
-    stopgint();
-    // gintclearg(); // XXX
-  }
+  if (textmode) gint_clearg();
 }
 
 void cleartg(uint8_t code) {
@@ -1339,17 +1337,14 @@ void screen(uint8_t code) {
     pc++;
     flush(); //>> mike 24/8/86 - fix "WORDS,PICTURES"->" K."
     clearg();
-    driver(settextdcode, intdriverbuffer);
-    return;
+  } else {
+    driver(settextdcode, intdriverbuffer); // quengle: here, as in INT.S
   }
 }
 //---
 void picture(uint8_t code) {
-  /*int pic = **/getvar(); // picture number to draw
-  if (!textmode) {
-    // setuppictured0(pic); // XXX
-    driver(taskinitdcode, intdriverbuffer);
-  }
+  uint16_t pic = *getvar(); // picture number to draw
+  if (textmode) gint_picture(pic); // quengle
 }
 //---
 void printnumber(uint8_t code) {
