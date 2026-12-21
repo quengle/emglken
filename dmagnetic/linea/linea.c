@@ -762,7 +762,8 @@ int lineA_singlestep(void* hLineA,void* hVM68k,unsigned short opcode)
 			{
 				if (pLineA->version<4 || pVM68k->d[6]==0)
 				{
-					// TODO: clear window
+					// quengle: the picture off, as for A0F0's mode 0
+					if (pLineA->pcbDrawPicture!=NULL) pLineA->pcbDrawPicture(pLineA->contextDrawPicture,NULL,pLineA->picname,0);
 				}
 			}
 			break;
@@ -866,6 +867,9 @@ int lineA_singlestep(void* hLineA,void* hVM68k,unsigned short opcode)
 						pLineA->pcbDrawPicture(pLineA->contextDrawPicture,&pLineA->picture,pLineA->picname,picmode);
 					}
 					lineA_flush(pLineA);	// report the new picture
+				} else if (pLineA->pcbDrawPicture!=NULL) {
+					// quengle: mode 0 turns the picture off (GRAPHICS typed, say): no picture, mode 0
+					pLineA->pcbDrawPicture(pLineA->contextDrawPicture,NULL,pLineA->picname,0);
 				}
 			}
 			break;

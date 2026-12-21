@@ -57,7 +57,7 @@ typedef	struct _tdMagneticPicture
 	eDmagneticPictureType pictureType;
 } tdMagneticPicture;
 
-// callback pointers.
+// callback pointers. quengle: cbLineADrawPicture gets picture NULL and mode 0 when the game turns pictures off
 typedef int (*cbLineANewOutput)(void* context,char* headline,char* text,char* picname);
 typedef int (*cbLineAInputString)(void* context,int* len,char* string);
 typedef int (*cbLineADrawPicture)(void* context,tdMagneticPicture* picture,char* picname,int mode);

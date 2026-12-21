@@ -33,6 +33,10 @@ static void *engine;
 
 static winid_t main_window, status_window, graphics_window;
 static char status_text[256];
+/* the game's title (the page's -title): the status line until the game gives one, and always in magnetic windows
+   games (version 4), whose headlines magnetic 2.3 left out too */
+static char *game_title;
+static int game_version;
 
 /* the picture showing: its png's image number, size; the graphics window's share of the screen */
 static glui32 image, image_width, image_height, proportion;
@@ -53,15 +57,19 @@ static const snapshot_t *undo_pending;
 static int graphics_fed, swallow_output;
 
 glkunix_argumentlist_t glkunix_arguments[] = {
+    { "-title", glkunix_arg_ValueFollows, "-title: the game's title, for the status line" },
     { "", glkunix_arg_ValueFollows, "filename: the game's .mag file" },
     { NULL, glkunix_arg_End, NULL }
 };
 
 int glkunix_startup_code(glkunix_startup_t *data)
 {
-    if (data->argc < 2) return FALSE;
-    game_path = data->argv[1];
-    return TRUE;
+    int i;
+    for (i = 1; i < data->argc; i++) {
+        if (strcmp(data->argv[i], "-title") == 0 && i + 1 < data->argc) game_title = data->argv[++i];
+        else game_path = data->argv[i];
+    }
+    return game_path != NULL;
 }
 
 /* a whole file through glk: the game and its pictures come from the page, not a file system */
@@ -109,6 +117,10 @@ static void status_draw(void)
     glk_window_clear(status_window);
     if (!height) return;
     glk_window_move_cursor(status_window, 1, 0);
+    if (game_version >= 4 || !status_text[0]) {
+        if (game_title) glk_put_string_stream(glk_window_get_stream(status_window), game_title);
+        return;
+    }
     /* the game's tab: the score, at the right */
     {
         const char *tab = strchr(status_text, '\t');
@@ -275,6 +287,15 @@ static int cb_picture(void *context, tdMagneticPicture *pic, char *picname, int 
     (void)context;
     (void)picname;
     (void)mode;
+    if (!pic || mode == 0) {
+        /* the game turned pictures off */
+        image = 0;
+        if (graphics_window) {
+            glk_window_close(graphics_window, NULL);
+            graphics_window = NULL;
+        }
+        return 0;
+    }
     if (!glk_gestalt(gestalt_Graphics, 0) || pic->width <= 0 || pic->height <= 0) return 0;
     png = png_of(pic, &len);
     if (!png) return 0;
@@ -435,10 +456,8 @@ static int cb_input(void *context, int *len, char *string)
 
     swallow_output = 0;
     if (!graphics_fed) {
-        int version = 0;
         graphics_fed = 1;
-        dMagnetic_getGameVersion(engine, &version);
-        if (!continued && version >= 4 && gfx_size) {
+        if (!continued && game_version >= 4 && gfx_size) {
             strcpy(string, "graphics\n");
             *len = (int)strlen(string);
             swallow_output = 1;
@@ -555,6 +574,7 @@ static int engine_start(void)
     memcpy(mag_copy, mag, mag_size);
     if (dMagnetic_init(engine, ALIGNMENT, mag_copy, (int)mag_size, gfx, (int)gfx_size) != DMAGNETIC_OK) return 0;
     dMagnetic_configrandom(engine, 0, page_seed());
+    dMagnetic_getGameVersion(engine, &game_version);
     dMagnetic_setCBnewOutput(engine, cb_output, NULL);
     dMagnetic_setCBinputString(engine, cb_input, NULL);
     dMagnetic_setCBdrawPicture(engine, cb_picture, NULL);
@@ -588,6 +608,7 @@ void glk_main(void)
         return;
     }
     continued = autosave_restore();
+    status_draw();
 
     for (;;) {
         do {
