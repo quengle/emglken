@@ -463,6 +463,76 @@ static unsigned char *decode_st(const unsigned char *d, int *w, int *h, glui32 *
     return pixels;
 }
 
+static glui32 be16(const unsigned char *d) { return (glui32)d[0] << 8 | d[1]; }
+
+/* a file's size when it may be padded to a disk's records */
+static int is_size(glui32 size, glui32 wanted) { return size >= wanted && size < wanted + 512; }
+
+/* mac: width and height (four bytes each), which bits of the last word are used, then a bit a pixel, 1 white */
+#define MAC_HEADER 10
+
+static int is_mac(const unsigned char *d, glui32 size)
+{
+    glui32 width = be16(d + 2), height = be16(d + 6);
+    return !be16(d) && !be16(d + 4) && width && width <= 512 && height && height <= 342
+        && is_size(size, MAC_HEADER + (width + 7) / 8 * height);
+}
+
+static unsigned char *decode_mac(const unsigned char *d, int *w, int *h, glui32 *palette)
+{
+    int width = (int)be16(d + 2), height = (int)be16(d + 6), row = (width + 7) / 8, x, y;
+    unsigned char *pixels = malloc((size_t)width * height);
+    if (!pixels) return NULL;
+    palette[0] = 0;
+    palette[1] = 0xffffff;
+    for (y = 0; y < height; y++)
+        for (x = 0; x < width; x++)
+            pixels[y * width + x] = d[MAC_HEADER + y * row + x / 8] >> (7 - x % 8) & 1;
+    *w = width;
+    *h = height;
+    return pixels;
+}
+
+/* amiga: 32 colours (0x0RGB, 4 bits a channel), width and height (four bytes each), then five bit planes, one after
+   the other. a few widths aren't whole bytes: their rows stop at the last whole one */
+#define AMIGA_HEADER 72
+#define AMIGA_COLOURS 32
+#define AMIGA_PLANES 5
+
+static int is_amiga(const unsigned char *d, glui32 size)
+{
+    glui32 width, height, planes, i;
+    if (size <= AMIGA_HEADER) return 0;
+    for (i = 0; i < AMIGA_COLOURS; i++)
+        if (d[2 * i] & 0xf0) return 0;
+    width = be16(d + 66);
+    height = be16(d + 70);
+    planes = width / 8 * height * AMIGA_PLANES;
+    /* some copies' files end early: drawn as far as they go */
+    return !be16(d + 64) && !be16(d + 68) && width >= 8 && width <= 320 && height && height <= 256
+        && size > AMIGA_HEADER + planes / 2 && size < AMIGA_HEADER + planes + 512;
+}
+
+static unsigned char *decode_amiga(const unsigned char *d, glui32 size, int *w, int *h, glui32 *palette)
+{
+    int row = (int)be16(d + 66) / 8, width = row * 8, height = (int)be16(d + 70), i, x, y, plane;
+    unsigned char *pixels = calloc((size_t)width, height);
+    if (!pixels) return NULL;
+    for (i = 0; i < AMIGA_COLOURS; i++) {
+        glui32 v = be16(d + 2 * i);
+        palette[i] = (v >> 8 & 15) * 17 << 16 | (v >> 4 & 15) * 17 << 8 | (v & 15) * 17;
+    }
+    for (plane = 0; plane < AMIGA_PLANES; plane++)
+        for (y = 0; y < height; y++)
+            for (x = 0; x < width; x++) {
+                glui32 at = AMIGA_HEADER + (plane * height + y) * row + x / 8;
+                if (at < size) pixels[y * width + x] |= (d[at] >> (7 - x % 8) & 1) << plane;
+            }
+    *w = width;
+    *h = height;
+    return pixels;
+}
+
 /* c64: the 8-bit releases' pictures (on the spectrum's and the bbc's disks too), a commodore 64's multicolour screen:
    40 x 17 cells of 8 rows with four double-width pixels each, then a byte for each cell with two of its colours, then
    half a byte with the third; the last two bytes start with the background's */
@@ -510,15 +580,27 @@ static int is_pc2(const unsigned char *d, glui32 size)
     return width > 0 && width <= 320 && height > 0 && height <= 200 && d[40] < 16;
 }
 
-/* a c64 file, whole or padded to the disk's 128-byte records, with or without the address it loads at: where its picture
-   starts, or -1 */
-static int c64_start(glui32 size)
+/* the 128 bytes a spectrum +3 or an amstrad puts before a file, if they're still there: the +3's by its name, the
+   amstrad's by the sum of its first 67 */
+static glui32 disk_header(const unsigned char *d, glui32 size)
 {
-    if (size == C64_SIZE || size == (C64_SIZE + 127) / 128 * 128) return 0;
-    return size == C64_SIZE + 2 ? 2 : -1;
+    glui32 sum = 0, i;
+    if (size <= 128) return 0;
+    if (!memcmp(d, "PLUS3DOS", 8)) return 128;
+    for (i = 0; i < 67; i++) sum += d[i];
+    return sum && sum == ((glui32)d[67] | (glui32)d[68] << 8) ? 128 : 0;
 }
 
-/* the machines' own names for picture n: pc, st, squeezed st, bbc, c64 */
+/* where a c64 file's picture starts: after a disk's header, or the address it loads at. whole, or padded to the disk's
+   blocks (up to 1K). -1: another size */
+static int c64_start(const unsigned char *d, glui32 size)
+{
+    glui32 header = disk_header(d, size);
+    if (size == C64_SIZE + 2) return 2;
+    return size >= header + C64_SIZE && size < header + C64_SIZE + 1024 ? (int)header : -1;
+}
+
+/* the machines' own names for picture n: pc; st, amiga and mac; squeezed st; bbc; c64 */
 static unsigned char *read_picture(int number, glui32 *size)
 {
     static const char *const names[] = { "%d.PIC", "%d", "%d.SQU", "P.Pic%d", "PIC%d" };
@@ -531,7 +613,7 @@ static unsigned char *read_picture(int number, glui32 *size)
     }
     /* the +3's: all but the first in one file, in order */
     if (number >= 2 && (d = read_beside("ALLPICS.PIC", size))) {
-        glui32 start = (glui32)(number - 2) * C64_SIZE;
+        glui32 start = disk_header(d, *size) + (glui32)(number - 2) * C64_SIZE;
         if (*size >= start + C64_SIZE) {
             memmove(d, d + start, C64_SIZE);
             *size = C64_SIZE;
@@ -545,16 +627,19 @@ static unsigned char *read_picture(int number, glui32 *size)
 static unsigned char *decode_picture(const unsigned char *d, glui32 size, int *w, int *h, glui32 *palette)
 {
     int start;
-    if (size > 40 && is_pc1(d)) return decode_pc1(d, size, w, h, palette);
+    if (size <= 40) return NULL;
+    if (is_pc1(d)) return decode_pc1(d, size, w, h, palette);
+    if (is_mac(d, size)) return decode_mac(d, w, h, palette);
+    if (is_amiga(d, size)) return decode_amiga(d, size, w, h, palette);
     if (is_st(d, size)) return decode_st(d, w, h, palette);
     if (is_pc2(d, size)) return decode_pc2(d, size, w, h, palette);
     /* nothing but its size to know it by, and a pc picture can have that too */
-    return (start = c64_start(size)) >= 0 ? decode_c64(d + start, w, h, palette) : NULL;
+    return (start = c64_start(d, size)) >= 0 ? decode_c64(d + start, w, h, palette) : NULL;
 }
 
 static void show_picture(int number)
 {
-    glui32 size, palette[16];
+    glui32 size, palette[AMIGA_COLOURS] = { 0 };
     unsigned char *d, *pixels;
     int w = 0, h = 0;
     if (!glk_gestalt(gestalt_Graphics, 0)) return;
@@ -564,7 +649,7 @@ static void show_picture(int number)
     if (!pixels) return;
     picture_number = number;
     drawing_shown = 0;
-    quengle_picture_show(&shown, main_window, quengle_picture_image(pixels, w, h, palette, 16), (glui32)w,
+    quengle_picture_show(&shown, main_window, quengle_picture_image(pixels, w, h, palette, AMIGA_COLOURS), (glui32)w,
                          (glui32)h);
     free(pixels);
 }
