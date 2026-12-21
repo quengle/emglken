@@ -215,7 +215,7 @@ static void findexit(void)
 // the code of the word in the dictionary that starts with the input's, or -1. (words in capitals, the last letter with
 // bit 7 set, then the code; a 0 ends them.) level 9's own search: after a word that differs in its last letter only,
 // it misses the next one, and after one that the input goes on from, the next one's first letter
-static int lookup(const char *input, size_t length)
+static int search(const char *input, size_t length)
 {
   uint32_t at = word(6);
   size_t i = 0;
@@ -238,6 +238,29 @@ static int lookup(const char *input, size_t length)
   }
   while (byte(at) && byte(at) < 0x7f) at++;
   return byte(at + 1);
+}
+
+// the original's answer, but a word that's in the dictionary in full is always understood: its search missed some of
+// them (shut in snowball, yeah in colossal adventure) or took them for another
+static int lookup(const char *input, size_t length)
+{
+  int found = search(input, length), whole = -1;
+  uint32_t at = word(6);
+  while (byte(at)) {
+    size_t i = 0;
+    bool same = true;
+    for (; at < datalength; i++, at++) {
+      if (i < length && (byte(at) & 0x7f) != toupper((unsigned char)input[i])) same = false;
+      if (byte(at) & 0x80) break;
+    }
+    if (same && i + 1 >= length) {
+      int code = byte(at + 1);
+      if (code == found) return found;
+      if (i + 1 == length && whole < 0) whole = code;
+    }
+    at += 2;
+  }
+  return whole >= 0 ? whole : found;
 }
 
 static void input(void)
@@ -400,7 +423,7 @@ bool v2_load(uint8_t *start, size_t length)
   uint8_t sum = 0;
   data = start;
   datalength = length;
-  if (length < 0x20 || word(4) != 0x20 || word(10) != 0x8000 || word(28) >= length || word(28) < 0x1000
+  if (length < 0x20 || word(4) != 0x20 || word(28) >= length || word(28) < 0x1000
       || word(0) >= word(2) || word(2) >= word(26) || word(26) >= word(28)) return false;
   for (uint32_t at = 0x20; at <= word(28); at++) sum += data[at];
   if (sum != data[0x1e]) return false;
