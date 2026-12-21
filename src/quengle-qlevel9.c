@@ -1,4 +1,4 @@
-/* quengle: a glk driver for level 9's own interpreter (dlevel9/: int.c, stint.c, pcint.c, a c translation of level 9
+/* quengle: a glk driver for level 9's own interpreter (qlevel9/: int.c, stint.c, pcint.c, a c translation of level 9
    computing's 68000 a-code interpreter, apache 2.0, from github.com/MikeTheTechie/Level9-Public l9dev). it stands in
    for l9dev's terminal driver.c: the interpreter calls driver(code, buffer) for its input and output. v3 and v4 game
    data (gamedat1.dat …), with the pictures of the pc releases (n.PIC beside the game: pc1 plain, pc2 compressed),
@@ -26,8 +26,8 @@
 /* this many polls in a row are a wait */
 #define WAIT_POLLS 5
 
-static const char *autosave_path = "/autosave/dlevel9.sav";
-static const char autosave_magic[8] = "QDL9SAV6";
+static const char *autosave_path = "/autosave/qlevel9.sav";
+static const char autosave_magic[8] = "QL9PLACE";
 
 /* what driver.c defines that the interpreter uses */
 void *endmemory = NULL;
@@ -337,6 +337,21 @@ static unsigned char *read_beside(const char *name, glui32 *size)
     return buf;
 }
 
+/* <the game's name>.pic beside it. one part's at a time */
+bool quengle_gint_file(const uint8_t **start, const uint8_t **end)
+{
+    static unsigned char *file;
+    const char *slash = strrchr(game_path, '/'), *name = slash ? slash + 1 : game_path, *dot = strrchr(name, '.');
+    char wanted[256];
+    glui32 size;
+    snprintf(wanted, sizeof wanted, "%.*s.pic", (int)(dot ? dot - name : (long)strlen(name)), name);
+    free(file);
+    if (!(file = read_beside(wanted, &size))) return false;
+    *start = file;
+    *end = file + size;
+    return true;
+}
+
 /* pc1: a plain picture. length, width, height (little-endian words), 16 ega colours (6 bits: rgbRGB), a zero byte,
    then two pixels a byte, the left one in the high nibble. row y starts at byte y * width / 2 (rounded down), at
    its high nibble: with an odd width, a row's last pixel and the next row's first share a byte */
@@ -539,8 +554,8 @@ static const char not_a_save[] = "That isn't a saved game of this interpreter.\n
 
 /* ---- v2 games (int2.c): the whole state is at hand at each input, so a continue goes straight back to it */
 
-static const char autosave2_magic[8] = "QDL9V2A1";
-static const char save2_magic[8] = "QDL9V2S1";
+static const char autosave2_magic[8] = "QL9V2PLC";
+static const char save2_magic[8] = "QL9V2SAV";
 
 static void autosave2(void)
 {

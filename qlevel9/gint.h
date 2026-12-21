@@ -9,6 +9,8 @@
 
 // the picture data, looked for from start up to end. false, and no pictures, when there is none
 bool gint_setpictures(const uint8_t *start, const uint8_t *end);
+// the front end's: a game's picture file, when its own data has no pictures (the archers: gamedat1.pic)
+bool quengle_gint_file(const uint8_t **start, const uint8_t **end);
 void gint_clearg(void);
 // a v2 game's pictures (size 0 works differently)
 extern bool gint_v2;

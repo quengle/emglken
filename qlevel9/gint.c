@@ -21,14 +21,14 @@ static const uint8_t *gintstack[maxstack / 6];
 static uint8_t scalestack[maxstack / 6 + 256];
 static int gintsp, scalesp;
 
-// where the picture data starting at start ends, or NULL if it isn't picture data: subroutines from number 0, each
-// number once, one after another by their lengths, up to a byte with bit 7 set
-static const uint8_t *chainend(const uint8_t *start, const uint8_t *end)
+// where the picture data starting at start ends, or NULL if it isn't picture data: subroutines, each number once,
+// one after another by their lengths, up to a byte with bit 7 set
+static const uint8_t *chainend(const uint8_t *start, const uint8_t *end, int least)
 {
   bool seen[0x800] = { false };
   int count = 0;
   const uint8_t *p = start;
-  if (end - p < 3 || p[0] || p[1] >> 4) return NULL;
+  if (end - p < 3) return NULL;
   while (end - p >= 3 && !(*p & 0x80)) {
     uint16_t number = (uint16_t)(p[0] << 4 | p[1] >> 4), length = (uint16_t)((p[1] & 0x0f) << 8 | p[2]);
     if (length < 3 || length >= end - p || seen[number]) return NULL;
@@ -36,22 +36,31 @@ static const uint8_t *chainend(const uint8_t *start, const uint8_t *end)
     count++;
     p += length;
   }
-  // chance bytes make short chains; the games have a hundred and more
-  return count > 40 && *p & 0x80 ? p + 1 : NULL;
+  return count >= least && *p & 0x80 ? p + 1 : NULL;
 }
 
-bool gint_setpictures(const uint8_t *start, const uint8_t *end)
+static bool find(const uint8_t *start, const uint8_t *end)
 {
   pictureaddress = pictureend = NULL;
   // most often right at start; elsewhere in memory in some snapshots (price of magik, return to eden)
   for (; end - start >= 3; start++) {
-    pictureend = chainend(start, end);
+    // number 0 comes first; chance bytes make short chains, the games have a hundred and more
+    pictureend = start[0] || start[1] >> 4 ? NULL : chainend(start, end, 41);
     if (pictureend) {
       pictureaddress = start;
       return true;
     }
   }
   return false;
+}
+
+bool gint_setpictures(const uint8_t *start, const uint8_t *end)
+{
+  if (find(start, end)) return true;
+  // a file has them from its first byte, in any order
+  if (!quengle_gint_file(&start, &end) || !(pictureend = chainend(start, end, 1))) return false;
+  pictureaddress = start;
+  return true;
 }
 
 static uint8_t nextbyte(void)

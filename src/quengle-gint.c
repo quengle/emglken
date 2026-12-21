@@ -1,4 +1,4 @@
-/* quengle: the drawing side of level 9's line pictures (dlevel9/gint.c): lines, fills and colours as in the low
+/* quengle: the drawing side of level 9's line pictures (qlevel9/gint.c): lines, fills and colours as in the low
    resolution code of level 9's atari st driver (DRIVER.S, apache 2.0), 320 x 96 in four colours. v2 pictures are 128
    high (the spectrum's upper two thirds) */
 

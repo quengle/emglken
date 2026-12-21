@@ -1,4 +1,4 @@
-/* quengle: pictures for our own glk front ends (dmagnetic, dlevel9): an indexed picture as a png image for the
+/* quengle: pictures for our own glk front ends (dmagnetic, qlevel9): an indexed picture as a png image for the
    display, drawn scaled into a graphics window above the story */
 #ifndef QUENGLE_PICTURE_H
 #define QUENGLE_PICTURE_H
