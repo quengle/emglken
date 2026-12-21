@@ -13,9 +13,13 @@ static const uint8_t *pictureaddress, *pictureend;
 static const uint8_t *gintpc;
 static int32_t currentx, currenty;
 static uint8_t gintcolour, option, reflectflag, scale;
-// the gosub stack: return address and scale per entry
-static struct { const uint8_t *pc; uint8_t scale; } gintstack[maxstack / 6];
-static int gintsp;
+// the gosub stack: return addresses, and the scales on their own, as in the v2 spectrum releases, where they can come
+// apart: duplicate puts one more scale on (GINT.S has it as not implemented), and size 0 takes them all off, so that
+// the returns after it leave the scale as it is
+bool gint_v2 = false;
+static const uint8_t *gintstack[maxstack / 6];
+static uint8_t scalestack[maxstack / 6 + 256];
+static int gintsp, scalesp;
 
 // where the picture data starting at start ends, or NULL if it isn't picture data: subroutines from number 0, each
 // number once, one after another by their lengths, up to a byte with bit 7 set
@@ -58,6 +62,7 @@ static uint8_t nextbyte(void)
 static void sizereset(void)
 {
   scale = 128;
+  if (gint_v2) scalesp = 0;
 }
 
 static void gintinit(void)
@@ -69,7 +74,7 @@ static void gintinit(void)
   currentx = 5120;
   currenty = 5120;
   sizereset();
-  gintsp = 0;
+  gintsp = scalesp = 0;
 }
 
 void gint_clearg(void)
@@ -191,9 +196,8 @@ static void gosubd0(uint16_t number)
     return;
   }
   if (gintsp >= (int)(sizeof gintstack / sizeof *gintstack)) return;
-  gintstack[gintsp].pc = ret;
-  gintstack[gintsp].scale = scale;
-  gintsp++;
+  gintstack[gintsp++] = ret;
+  if (scalesp < (int)sizeof scalestack) scalestack[scalesp++] = scale;
 }
 
 // runs the subroutine to its final return (one with an empty stack)
@@ -236,6 +240,12 @@ static void absrunsub(uint16_t number)
       }
     } else {
       switch (d7 & 7) {
+      case 0: // duplicate
+        if (scalesp && scalesp < (int)sizeof scalestack) {
+          scalestack[scalesp] = scalestack[scalesp - 1];
+          scalesp++;
+        }
+        break;
       case 1: { // change colour
         uint8_t b = nextbyte();
         quengle_gint_chgcol(b >> 3, b & 7);
@@ -253,13 +263,12 @@ static void absrunsub(uint16_t number)
         break;
       }
       case 5: // restore scale
-        if (gintsp) scale = gintstack[gintsp - 1].scale;
+        if (scalesp) scale = scalestack[scalesp - 1];
         break;
       case 7: // return
         if (!gintsp) return;
-        gintsp--;
-        scale = gintstack[gintsp].scale;
-        gintpc = gintstack[gintsp].pc;
+        if (scalesp) scale = scalestack[--scalesp];
+        gintpc = gintstack[--gintsp];
         break;
       default: // not implemented
         break;

@@ -1,5 +1,6 @@
 /* quengle: the drawing side of level 9's line pictures (dlevel9/gint.c): lines, fills and colours as in the low
-   resolution code of level 9's atari st driver (DRIVER.S, apache 2.0), 320 x 96 in four colours */
+   resolution code of level 9's atari st driver (DRIVER.S, apache 2.0), 320 x 96 in four colours. v2 pictures are 128
+   high (the spectrum's upper two thirds) */
 
 #include <stdlib.h>
 #include <string.h>
@@ -18,14 +19,14 @@ const unsigned int quengle_gint_palette[12] = {
     ST(0, 0, 0), ST(0, 0, 4), ST(0, 4, 0), ST(0, 4, 4),
 };
 
-quengle_gint_screen_t quengle_gint_screen = { .colours = { 8, 9, 10, 11 } };
+quengle_gint_screen_t quengle_gint_screen = { .height = 96, .colours = { 8, 9, 10, 11 } };
 
 /* the pixel at x, y (y up from 1), or NULL where nothing may be drawn: off the screen, or not the option's colour */
 static unsigned char *point(int x, int y, uint8_t option)
 {
     unsigned char *p;
-    if (x < 1 || x >= GINT_WIDTH || y < 1 || y > GINT_HEIGHT) return NULL;
-    p = &quengle_gint_screen.pixels[(GINT_HEIGHT - y) * GINT_WIDTH + x];
+    if (x < 1 || x >= GINT_WIDTH || y < 1 || y > quengle_gint_screen.height) return NULL;
+    p = &quengle_gint_screen.pixels[(quengle_gint_screen.height - y) * GINT_WIDTH + x];
     return !option || *p == (option & 3) ? p : NULL;
 }
 
@@ -37,6 +38,7 @@ static int screen_x(int16_t x)
 static int screen_y(int16_t y)
 {
     int t = y >> 5;
+    if (quengle_gint_screen.height == 128) return t >> 2;
     return (t + (t >> 1)) >> 3;
 }
 

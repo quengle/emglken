@@ -5,11 +5,12 @@
 #include <stdbool.h>
 
 #define GINT_WIDTH 320
-#define GINT_HEIGHT 96
+#define GINT_HEIGHT 128 /* at most: v3 / v4 pictures are 96 high, v2 128 */
 #define GINT_SAVED_SIZE (GINT_WIDTH * GINT_HEIGHT / 4 + 4)
 
 typedef struct {
     unsigned char pixels[GINT_WIDTH * GINT_HEIGHT]; /* logical colours 0-3, the top row first */
+    int height;                                     /* the rows in use: 96 or 128 */
     unsigned char colours[4];                       /* what each looks like: an index into quengle_gint_palette */
     bool drawn;                                     /* a picture since the last clear */
     bool changed;                                   /* cleared or drawn since it was last shown */

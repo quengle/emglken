@@ -111,11 +111,11 @@ target_include_directories(dmagnetic PRIVATE dmagnetic dmagnetic/include dmagnet
 emglken_vm(dmagnetic)
 
 # quengle: level 9 by level 9 computing's own interpreter (dlevel9/: l9dev's c translation of their 68000 a-code
-# interpreter, apache 2.0), with quengle's glk driver in place of l9dev's terminal one: no GPL code. v3 / v4, the pc
+# interpreter, apache 2.0), with quengle's glk driver in place of l9dev's terminal one: no GPL code. v2 (int2.c, our own) to v4, the pc
 # releases' pictures and the 8-bit releases' line drawings
 add_executable(dlevel9)
 add_sources(dlevel9 "dlevel9/"
-    SRCS gint.c int.c stint.c pcint.c)
+    SRCS gint.c int.c int2.c stint.c pcint.c)
 target_sources(dlevel9 PRIVATE src/quengle-dlevel9.c src/quengle-gint.c src/quengle-picture.c)
 target_include_directories(dlevel9 PRIVATE dlevel9)
 target_compile_definitions(dlevel9 PRIVATE EMBEDINT)

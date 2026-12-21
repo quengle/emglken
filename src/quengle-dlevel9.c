@@ -2,10 +2,11 @@
    computing's 68000 a-code interpreter, apache 2.0, from github.com/MikeTheTechie/Level9-Public l9dev). it stands in
    for l9dev's terminal driver.c: the interpreter calls driver(code, buffer) for its input and output. v3 and v4 game
    data (gamedat1.dat …), with the pictures of the pc releases (n.PIC beside the game: pc1 plain, pc2 compressed)
-   and the line drawings of the 8-bit ones (gint.c, quengle-gint.c).
+   and the line drawings of the 8-bit ones (gint.c, quengle-gint.c). v2 games run in our own int2.c.
    autosave and continue: the game's workspace (its variables and lists, all a level 9 save holds) and what the
-   picture shows at the game's main input, the first line it asks for in a session. a continue runs the game quietly to that input, then puts the
-   workspace back. undo is the games' own (oops: ram save and ram restore, kept here in memory) */
+   picture shows at the game's main input, the first line it asks for in a session. a continue runs the game quietly
+   to that input, then puts the workspace back. undo is the games' own (oops: ram save and ram restore, kept here in
+   memory) */
 
 #include <stdarg.h>
 #include <stddef.h>
@@ -14,6 +15,7 @@
 #include "glk.h"
 #include "glkstart.h"
 #include "int.h"
+#include "int2.h"
 #include "quengle-gint.h"
 #include "quengle-picture.h"
 
@@ -115,12 +117,12 @@ static void show_drawing(void)
         return;
     }
     /* without the leftmost column, which nothing draws in */
-    for (i = 0; i < GINT_HEIGHT; i++)
+    for (i = 0; i < quengle_gint_screen.height; i++)
         memcpy(pixels + i * (GINT_WIDTH - 1), quengle_gint_screen.pixels + i * GINT_WIDTH + 1, GINT_WIDTH - 1);
     for (i = 0; i < 4; i++) palette[i] = quengle_gint_palette[quengle_gint_screen.colours[i]];
     quengle_picture_show(&shown, main_window,
-                         quengle_picture_image(pixels, GINT_WIDTH - 1, GINT_HEIGHT, palette, 4), GINT_WIDTH - 1,
-                         GINT_HEIGHT);
+                         quengle_picture_image(pixels, GINT_WIDTH - 1, quengle_gint_screen.height, palette, 4), GINT_WIDTH - 1,
+                         (glui32)quengle_gint_screen.height);
     drawing_shown = 1;
 }
 
@@ -433,6 +435,130 @@ static strid_t fcb_stream(struct _fcb *fcb, glui32 mode)
     return s;
 }
 
+/* ---- v2 games (int2.c): the whole state is at hand at each input, so a continue goes straight back to it */
+
+static const char autosave2_magic[8] = "QDL9V2A1";
+static const char save2_magic[8] = "QDL9V2S1";
+
+static void autosave2(void)
+{
+    strid_t s = autosave_stream(filemode_Write);
+    if (!s) return;
+    glk_put_buffer_stream(s, (char *)autosave2_magic, 8);
+    glk_put_buffer_stream(s, (char *)&v2_state, sizeof v2_state);
+    glk_put_char_stream(s, textmode);
+    glk_put_char_stream(s, (unsigned char)drawing_shown);
+    if (drawing_shown) {
+        quengle_gint_pack(drawing);
+        glk_put_buffer_stream(s, (char *)drawing, sizeof drawing);
+    }
+    glk_stream_close(s, NULL);
+}
+
+static bool autosave2_read(void)
+{
+    static v2_state_t state;
+    char magic[8];
+    int mode, drawn;
+    bool ok = false;
+    strid_t s = autosave_stream(filemode_Read);
+    if (!s) return false;
+    if (glk_get_buffer_stream(s, magic, 8) == 8 && memcmp(magic, autosave2_magic, 8) == 0
+        && glk_get_buffer_stream(s, (char *)&state, sizeof state) == sizeof state && state.depth <= V2_STACK
+        && (mode = glk_get_char_stream(s)) >= 0 && (drawn = glk_get_char_stream(s)) >= 0
+        && (!drawn || glk_get_buffer_stream(s, (char *)drawing, sizeof drawing) == sizeof drawing)) {
+        v2_state = state;
+        textmode = (uint8_t)mode;
+        if (drawn) quengle_gint_unpack(drawing);
+        ok = true;
+    }
+    glk_stream_close(s, NULL);
+    return ok;
+}
+
+void v2_input(char *line, size_t size)
+{
+    static char typed[512];
+    event_t ev;
+    show_drawing();
+    autosave2();
+    glk_request_line_event(main_window, typed, 240, 0);
+    do {
+        glk_select(&ev);
+        if (ev.type == evtype_Arrange) quengle_picture_redraw(&shown);
+    } while (ev.type != evtype_LineInput);
+    /* a copy with room for "examine" */
+    typed[ev.val1] = 0;
+    expand_x(typed);
+    snprintf(line, size, "%s", typed);
+}
+
+void v2_print(char c)
+{
+    put_char(c);
+}
+
+void v2_textmode(void)
+{
+    driver(settextdcode, NULL);
+}
+
+static strid_t save2_stream(glui32 mode)
+{
+    frefid_t fref = glk_fileref_create_by_prompt(fileusage_SavedGame | fileusage_BinaryMode, mode, 0);
+    strid_t s = NULL;
+    if (!fref) return NULL;
+    if (mode == filemode_Write || glk_fileref_does_file_exist(fref)) s = glk_stream_open_file(fref, mode, 0);
+    glk_fileref_destroy(fref);
+    return s;
+}
+
+/* the variables and lists, as the original's */
+void v2_save(void)
+{
+    strid_t s = save2_stream(filemode_Write);
+    if (!s) return;
+    glk_put_buffer_stream(s, (char *)save2_magic, 8);
+    glk_put_buffer_stream(s, (char *)v2_state.memory, sizeof v2_state.memory);
+    glk_stream_close(s, NULL);
+}
+
+bool v2_restore(void)
+{
+    static uint8_t memory[V2_MEMORY];
+    char magic[8];
+    bool ok;
+    strid_t s = save2_stream(filemode_Read);
+    if (!s) return false;
+    ok = glk_get_buffer_stream(s, magic, 8) == 8 && memcmp(magic, save2_magic, 8) == 0
+        && glk_get_buffer_stream(s, (char *)memory, sizeof memory) == sizeof memory;
+    glk_stream_close(s, NULL);
+    if (ok) memcpy(v2_state.memory, memory, sizeof memory);
+    else prs("That isn't a saved game of this version.\n");
+    return ok;
+}
+
+/* whether the game is a v2 one, and then its whole run */
+static bool run_v2(void)
+{
+    static uint8_t data[0x30000];
+    strid_t s = glkunix_stream_open_pathname(game_path, FALSE, 0);
+    glui32 n;
+    if (!s) return false;
+    n = glk_get_buffer_stream(s, (char *)data, sizeof data);
+    glk_stream_close(s, NULL);
+    if (!v2_load(data, n)) return false;
+    quengle_gint_screen.height = 128;
+    if (autosave2_read()) {
+        v2_run(true);
+    } else {
+        getentropy(&v2_state.seed, sizeof v2_state.seed);
+        v2_run(false);
+    }
+    show_drawing();
+    return true;
+}
+
 static void load_file(struct _fcb *fcb)
 {
     strid_t s = fcb_stream(fcb, filemode_Read);
@@ -585,6 +711,7 @@ void glk_main(void)
     main_window = glk_window_open(0, 0, 0, wintype_TextBuffer, 0);
     if (!main_window || !game_path) return;
     glk_set_window(main_window);
+    if (run_v2()) return;
     quengle_nowrap = true;
     gamedatafilename = game_path;
     continuing = autosave_read();
