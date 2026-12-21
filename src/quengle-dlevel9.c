@@ -1,7 +1,7 @@
 /* quengle: a glk driver for level 9's own interpreter (dlevel9/: int.c, stint.c, pcint.c, a c translation of level 9
    computing's 68000 a-code interpreter, apache 2.0, from github.com/MikeTheTechie/Level9-Public l9dev). it stands in
    for l9dev's terminal driver.c: the interpreter calls driver(code, buffer) for its input and output. v3 and v4 game
-   data (gamedat1.dat …), text only for now.
+   data (gamedat1.dat …), with the pictures of the pc releases (n.PIC beside the game: pc1 plain, pc2 compressed).
    autosave and continue: the game's workspace (its variables and lists, all a level 9 save holds) at the game's main
    input, the first line it asks for in a session. a continue runs the game quietly to that input, then puts the
    workspace back. undo is the games' own (oops: ram save and ram restore, kept here in memory) */
@@ -13,6 +13,7 @@
 #include "glk.h"
 #include "glkstart.h"
 #include "int.h"
+#include "quengle-picture.h"
 
 /* the interpreter's memory (l9dev's compramsize); its ram saves (oops) sit at the end, below autorunsize */
 #define autorunsize 32000
@@ -20,7 +21,7 @@
 #define POLL_MS 20
 
 static const char *autosave_path = "/autosave/dlevel9.sav";
-static const char autosave_magic[8] = "QDL9SAV1";
+static const char autosave_magic[8] = "QDL9SAV2";
 
 /* what driver.c defines that the interpreter uses */
 void *endmemory = NULL;
@@ -39,6 +40,10 @@ bool i8086 = false;
 
 static winid_t main_window;
 static char *game_path;
+/* the picture showing (its number: the autosave's, for a continue) */
+static quengle_picture_t shown;
+static int picture_number;
+static int saved_picture;
 
 /* the main input: where the first line was asked for (pc into the a-code, gosub depth) */
 static int main_known;
@@ -95,6 +100,7 @@ static char get_key(glui32 ms)
     for (;;) {
         glk_select(&ev);
         if (ev.type == evtype_CharInput) break;
+        if (ev.type == evtype_Arrange) quengle_picture_redraw(&shown);
         if (ev.type == evtype_Timer) {
             glk_request_timer_events(0);
             glk_cancel_char_event(main_window);
@@ -149,6 +155,8 @@ static void autosave(void)
     glk_put_char_stream(s, randomseed >> 8);
     glk_put_char_stream(s, randomseed & 0xff);
     glk_put_buffer_stream(s, (char *)&workspace, sizeof workspace);
+    glk_put_char_stream(s, (shown.image ? picture_number : 0) >> 8);
+    glk_put_char_stream(s, (shown.image ? picture_number : 0) & 0xff);
     glk_stream_close(s, NULL);
 }
 
@@ -156,13 +164,15 @@ static void autosave(void)
 static int autosave_read(void)
 {
     char magic[8];
-    int ok = 0, part, hi, lo;
+    int ok = 0, part, hi, lo, hi2, lo2;
     strid_t s = autosave_stream(filemode_Read);
     if (!s) return 0;
     if (glk_get_buffer_stream(s, magic, 8) == 8 && memcmp(magic, autosave_magic, 8) == 0
         && (part = glk_get_char_stream(s)) >= '1' && part <= '9' && (hi = glk_get_char_stream(s)) >= 0
         && (lo = glk_get_char_stream(s)) >= 0
-        && glk_get_buffer_stream(s, (char *)&saved_workspace, sizeof saved_workspace) == sizeof saved_workspace) {
+        && glk_get_buffer_stream(s, (char *)&saved_workspace, sizeof saved_workspace) == sizeof saved_workspace
+        && (hi2 = glk_get_char_stream(s)) >= 0 && (lo2 = glk_get_char_stream(s)) >= 0) {
+        saved_picture = hi2 << 8 | lo2;
         size_t n = strlen(game_path);
         if (n >= 5) game_path[n - 5] = (char)part;
         saved_seed = (uint16_t)(hi << 8 | lo);
@@ -170,6 +180,127 @@ static int autosave_read(void)
     }
     glk_stream_close(s, NULL);
     return ok;
+}
+
+/* ---- pictures */
+
+/* a whole file beside the game, by its name */
+static unsigned char *read_beside(const char *name, glui32 *size)
+{
+    const char *slash = strrchr(game_path, '/');
+    size_t dir = slash ? (size_t)(slash - game_path + 1) : 0;
+    char path[512];
+    strid_t s;
+    unsigned char *buf = NULL;
+    glui32 len = 0, cap = 0, n;
+    if (dir + strlen(name) >= sizeof path) return NULL;
+    memcpy(path, game_path, dir);
+    strcpy(path + dir, name);
+    if (!(s = glkunix_stream_open_pathname(path, FALSE, 0))) return NULL;
+    do {
+        if (cap - len < 16384) {
+            unsigned char *more = realloc(buf, cap + 65536);
+            if (!more) { free(buf); glk_stream_close(s, NULL); return NULL; }
+            buf = more;
+            cap += 65536;
+        }
+        n = glk_get_buffer_stream(s, (char *)buf + len, cap - len);
+        len += n;
+    } while (n > 0);
+    glk_stream_close(s, NULL);
+    *size = len;
+    return buf;
+}
+
+/* pc1: a plain picture. length, width, height (little-endian words), 16 ega colours (6 bits: rgbRGB), a zero byte,
+   then two pixels a byte, the left one in the high nibble. row y starts at byte y * width / 2 (rounded down), at
+   its high nibble: with an odd width, a row's last pixel and the next row's first share a byte */
+static unsigned char *decode_pc1(const unsigned char *d, glui32 size, int *w, int *h, glui32 *palette)
+{
+    int width = d[2] | d[3] << 8, height = d[4] | d[5] << 8, i, x, y;
+    unsigned char *pixels;
+    if (width <= 0 || height <= 0 || 23 + ((glui32)width * height + 1) / 2 > size) return NULL;
+    for (i = 0; i < 16; i++) {
+        int v = d[6 + i];
+        int r = ((v >> 2) & 1) * 2 + ((v >> 5) & 1), g = ((v >> 1) & 1) * 2 + ((v >> 4) & 1);
+        int b = (v & 1) * 2 + ((v >> 3) & 1);
+        palette[i] = (glui32)(r * 85) << 16 | (glui32)(g * 85) << 8 | (glui32)(b * 85);
+    }
+    if (!(pixels = malloc((size_t)width * height))) return NULL;
+    for (y = 0; y < height; y++)
+        for (x = 0; x < width; x++) {
+            unsigned char b = d[23 + (y * width) / 2 + x / 2];
+            pixels[y * width + x] = x % 2 ? b & 0x0f : b >> 4;
+        }
+    *w = width;
+    *h = height;
+    return pixels;
+}
+
+/* pc2: level 9's compressed pictures (lars nielsen's, decomp.s in level 9's sources). after the length and the type
+   (ffff): 16 colours (0x0RGB, 3 bits a channel), width, height (big-endian), the first pixel; a 16 x 16 table of each
+   colour's likeliest next ones, huffman code lengths (16) and decodings (256); then the data. each pixel is the
+   previous one's next likeliest, by a huffman-coded rank (an escape, ff, brings a plain 4-bit one) */
+static unsigned char *decode_pc2(const unsigned char *d, glui32 size, int *w, int *h, glui32 *palette)
+{
+    int width = d[36] << 8 | d[37], height = d[38] << 8 | d[39], i, k;
+    const unsigned char *next = d + 42, *lengths = d + 298, *decodes = d + 314;
+    glui32 pos = 570, buffer, shifts = 7;
+    unsigned char last = d[40], *pixels;
+#define GRAB() (pos < size ? d[pos++] : (pos++, 0))
+#define SHIFT(n) for (k = 0; k < (n); k++) { buffer >>= 1; if (shifts-- == 0) { buffer |= (glui32)GRAB() << 8; shifts = 7; } }
+    if (size < 570 || width <= 0 || height <= 0) return NULL;
+    for (i = 0; i < 16; i++) {
+        int v = d[4 + 2 * i] << 8 | d[5 + 2 * i];
+        palette[i] = (glui32)((((v >> 8) & 7) * 255 + 3) / 7) << 16 | (glui32)((((v >> 4) & 7) * 255 + 3) / 7) << 8
+                   | (glui32)(((v & 7) * 255 + 3) / 7);
+    }
+    if (!(pixels = malloc((size_t)width * height))) return NULL;
+    buffer = GRAB();
+    buffer |= (glui32)GRAB() << 8;
+    for (i = 0; i < width * height; i++) {
+        unsigned char rank = decodes[buffer & 0xff];
+        if (rank == 0xff) {
+            SHIFT(8);
+            rank = buffer & 0x0f;
+            SHIFT(4);
+        } else {
+            SHIFT(lengths[rank & 0x0f]);
+        }
+        last = next[(last & 0x0f) << 4 | (rank & 0x0f)];
+        pixels[i] = last & 0x0f;
+    }
+#undef GRAB
+#undef SHIFT
+    *w = width;
+    *h = height;
+    return pixels;
+}
+
+/* pc1's length is its header and pixels exactly. (pc2's type word, ffff, isn't to be relied on: level 9's own
+   decoder never looks at it, and some pictures have another) */
+static int is_pc1(const unsigned char *d)
+{
+    glui32 width = d[2] | d[3] << 8, height = d[4] | d[5] << 8;
+    return (glui32)(d[0] | d[1] << 8) == 23 + (width * height + 1) / 2;
+}
+
+static void show_picture(int number)
+{
+    char name[16];
+    glui32 size, palette[16];
+    unsigned char *d, *pixels = NULL;
+    int w = 0, h = 0;
+    if (!glk_gestalt(gestalt_Graphics, 0)) return;
+    snprintf(name, sizeof name, "%d.PIC", number);
+    if (!(d = read_beside(name, &size))) return;
+    if (size > 40) pixels = is_pc1(d) ? decode_pc1(d, size, &w, &h, palette) : decode_pc2(d, size, &w, &h, palette);
+    free(d);
+    if (!pixels) return;
+    picture_number = number;
+    quengle_picture_show(&shown, main_window, quengle_picture_image(pixels, w, h, palette, 16), (glui32)w,
+                         (glui32)h);
+    free(pixels);
 }
 
 /* ---- line input */
@@ -204,12 +335,16 @@ static void input_line(char *buffer)
             memcpy(&workspace, &saved_workspace, sizeof workspace);
             randomseed = saved_seed;
             continuing = 0;
+            if (saved_picture) show_picture(saved_picture);
         }
         autosave();
     }
 
     glk_request_line_event(main_window, line, sizeof line - 1, 0);
-    do glk_select(&ev); while (ev.type != evtype_LineInput);
+    do {
+        glk_select(&ev);
+        if (ev.type == evtype_Arrange) quengle_picture_redraw(&shown);
+    } while (ev.type != evtype_LineInput);
     line[ev.val1] = 0;
     expand_x(line);
     strcpy(buffer, line);
@@ -360,8 +495,15 @@ void driver(int code, void *buffer)
         prs("\nThe code is: [%c%c]\n", b[0], b[1]);
         break;
     }
+    case displayhirescode: {
+        /* the picture's number (big-endian), then where on the original's screen: shown at once. a continue's run
+           up to the main input shows none */
+        unsigned char *b = buffer;
+        if (!continuing) show_picture(b[0] << 8 | b[1]);
+        break;
+    }
     case testhirescode:
-        *(uint16_t *)buffer = 0; /* no picture shown */
+        *(uint16_t *)buffer = 0; /* the picture's done */
         break;
     default:
         /* init, text mode, the picture calls (clg, line, fill, colours): pictures come later */

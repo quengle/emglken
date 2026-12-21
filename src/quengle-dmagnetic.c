@@ -13,14 +13,10 @@
 #include "glkstart.h"
 #include "dMagnetic.h"
 #include "vm68k_datatypes.h"
-
-glui32 quengle_add_image(const unsigned char *buf, glui32 len);
+#include "quengle-picture.h"
 
 #define ALIGNMENT 64
 #define READ_CHUNK 65536
-/* the picture's share of the screen's height at most, and at most this times its own size */
-#define MAX_SHARE 40
-#define MAX_SCALE 2.0
 #define UNDO_DEPTH 8
 
 static const char *autosave_path = "/autosave/dmagnetic.sav";
@@ -31,15 +27,15 @@ static unsigned char *mag, *gfx;
 static glui32 mag_size, gfx_size;
 static void *engine;
 
-static winid_t main_window, status_window, graphics_window;
+static winid_t main_window, status_window;
 static char status_text[256];
 /* the game's title (the page's -title): the status line until the game gives one, and always in magnetic windows
    games (version 4), whose headlines magnetic 2.3 left out too */
 static char *game_title;
 static int game_version;
 
-/* the picture showing: its png's image number, size; the graphics window's share of the screen */
-static glui32 image, image_width, image_height, proportion;
+/* the picture showing and its window */
+static quengle_picture_t picture;
 
 /* each turn's state: the vm (pc back on the instruction that asked for input) and the a-line state */
 typedef struct {
@@ -137,22 +133,6 @@ static void status_draw(void)
 
 /* ---- pictures */
 
-static glui32 crc32_of(const unsigned char *p, size_t n)
-{
-    static glui32 table[256];
-    glui32 crc = 0xffffffffu;
-    size_t i;
-    if (!table[1])
-        for (i = 0; i < 256; i++) {
-            glui32 c = (glui32)i;
-            int k;
-            for (k = 0; k < 8; k++) c = (c & 1) ? 0xedb88320u ^ (c >> 1) : c >> 1;
-            table[i] = c;
-        }
-    for (i = 0; i < n; i++) crc = table[(crc ^ p[i]) & 0xff] ^ (crc >> 8);
-    return ~crc;
-}
-
 static unsigned char *put32be(unsigned char *p, glui32 v)
 {
     p[0] = (unsigned char)(v >> 24);
@@ -162,148 +142,26 @@ static unsigned char *put32be(unsigned char *p, glui32 v)
     return p + 4;
 }
 
-/* an indexed png, uncompressed (stored deflate blocks): no zlib in the build, and the pictures are small */
-static unsigned char *png_of(const tdMagneticPicture *pic, glui32 *out_len)
-{
-    int width = pic->width, height = pic->height;
-    glui32 raw = (glui32)height * (glui32)(width + 1);
-    glui32 blocks = (raw + 65534) / 65535;
-    glui32 idat = 2 + raw + 5 * blocks + 4;
-    glui32 size = 8 + (12 + 13) + (12 + 16 * 3) + (12 + idat) + 12;
-    glui32 a = 1, b = 0, left, i;
-    unsigned char *png, *p, *c;
-    int x = -1, y = 0;
-
-    if (raw == 0 || !(png = malloc(size))) return NULL;
-    p = png;
-    memcpy(p, "\x89PNG\r\n\x1a\n", 8);
-    p += 8;
-
-    p = put32be(p, 13);
-    c = p;
-    memcpy(p, "IHDR", 4);
-    p = put32be(p + 4, (glui32)width);
-    p = put32be(p, (glui32)height);
-    *p++ = 8;   /* bit depth */
-    *p++ = 3;   /* indexed */
-    *p++ = 0;
-    *p++ = 0;
-    *p++ = 0;
-    p = put32be(p, crc32_of(c, p - c));
-
-    p = put32be(p, 16 * 3);
-    c = p;
-    memcpy(p, "PLTE", 4);
-    p += 4;
-    for (i = 0; i < 16; i++) {
-        /* 10 bits a channel */
-        *p++ = (unsigned char)(PICTURE_GET_RED(pic->palette[i]) * 255 / PICTURE_MAX_RGB_VALUE);
-        *p++ = (unsigned char)(PICTURE_GET_GREEN(pic->palette[i]) * 255 / PICTURE_MAX_RGB_VALUE);
-        *p++ = (unsigned char)(PICTURE_GET_BLUE(pic->palette[i]) * 255 / PICTURE_MAX_RGB_VALUE);
-    }
-    p = put32be(p, crc32_of(c, p - c));
-
-    p = put32be(p, idat);
-    c = p;
-    memcpy(p, "IDAT", 4);
-    p += 4;
-    *p++ = 0x78;
-    *p++ = 0x01;
-    for (left = raw; left > 0;) {
-        glui32 n = left < 65535 ? left : 65535;
-        left -= n;
-        *p++ = left ? 0 : 1;
-        *p++ = (unsigned char)n;
-        *p++ = (unsigned char)(n >> 8);
-        *p++ = (unsigned char)~n;
-        *p++ = (unsigned char)(~n >> 8);
-        while (n--) {
-            unsigned char v = x < 0 ? 0 : (unsigned char)(pic->pixels[y * width + x] & 0x0f);
-            if (++x == width) {
-                x = -1;
-                y++;
-            }
-            *p++ = v;
-            a = (a + v) % 65521;
-            b = (b + a) % 65521;
-        }
-    }
-    p = put32be(p, (b << 16) | a);
-    p = put32be(p, crc32_of(c, p - c));
-
-    p = put32be(p, 0);
-    c = p;
-    memcpy(p, "IEND", 4);
-    p = put32be(p + 4, crc32_of(c, 4));
-
-    *out_len = (glui32)(p - png);
-    return png;
-}
-
-/* scaled to fit, centered; the window is sized to the picture, at most MAX_SHARE of the screen */
-static void graphics_draw(void)
-{
-    glui32 window_width, window_height, total, wanted;
-    double scale;
-    int width, height;
-
-    if (!image || !image_width || !image_height) return;
-    if (!graphics_window) {
-        proportion = MAX_SHARE;
-        graphics_window = glk_window_open(main_window, winmethod_Above | winmethod_Proportional, proportion,
-                                          wintype_Graphics, 0);
-        if (!graphics_window) return;
-    }
-    glk_window_get_size(graphics_window, &window_width, &window_height);
-    /* the screen's height, from the share the window has now */
-    total = window_height * 100 / proportion;
-    scale = (double)window_width / image_width;
-    if (scale > MAX_SCALE) scale = MAX_SCALE;
-    if ((double)total * MAX_SHARE / 100 / image_height < scale) scale = (double)total * MAX_SHARE / 100 / image_height;
-    if (total > 0) {
-        wanted = (glui32)((image_height * scale * 100 + total - 1) / total);
-        if (wanted < 1) wanted = 1;
-        if (wanted != proportion) {
-            /* remglk sends no arrange event for our own change; it has the new size right away */
-            proportion = wanted;
-            glk_window_set_arrangement(glk_window_get_parent(graphics_window),
-                                       winmethod_Above | winmethod_Proportional, proportion, graphics_window);
-            glk_window_get_size(graphics_window, &window_width, &window_height);
-        }
-    }
-    if ((double)window_height / image_height < scale) scale = (double)window_height / image_height;
-    width = (int)(image_width * scale);
-    height = (int)(image_height * scale);
-    glk_window_clear(graphics_window);
-    if (width > 0 && height > 0)
-        glk_image_draw_scaled(graphics_window, image, ((int)window_width - width) / 2,
-                              ((int)window_height - height) / 2, width, height);
-}
-
 static int cb_picture(void *context, tdMagneticPicture *pic, char *picname, int mode)
 {
-    glui32 len;
-    unsigned char *png;
+    glui32 palette[16];
+    int i;
     (void)context;
     (void)picname;
-    (void)mode;
     if (!pic || mode == 0) {
         /* the game turned pictures off */
-        image = 0;
-        if (graphics_window) {
-            glk_window_close(graphics_window, NULL);
-            graphics_window = NULL;
-        }
+        quengle_picture_close(&picture);
         return 0;
     }
     if (!glk_gestalt(gestalt_Graphics, 0) || pic->width <= 0 || pic->height <= 0) return 0;
-    png = png_of(pic, &len);
-    if (!png) return 0;
-    image = quengle_add_image(png, len);
-    free(png);
-    image_width = (glui32)pic->width;
-    image_height = (glui32)pic->height;
-    graphics_draw();
+    /* 10 bits a channel */
+    for (i = 0; i < 16; i++)
+        palette[i] = (glui32)(PICTURE_GET_RED(pic->palette[i]) * 255 / PICTURE_MAX_RGB_VALUE) << 16
+                   | (glui32)(PICTURE_GET_GREEN(pic->palette[i]) * 255 / PICTURE_MAX_RGB_VALUE) << 8
+                   | (glui32)(PICTURE_GET_BLUE(pic->palette[i]) * 255 / PICTURE_MAX_RGB_VALUE);
+    for (i = 0; i < pic->width * pic->height; i++) pic->pixels[i] &= 0x0f;
+    quengle_picture_show(&picture, main_window, quengle_picture_image((unsigned char *)pic->pixels, pic->width,
+                         pic->height, palette, 16), (glui32)pic->width, (glui32)pic->height);
     return 0;
 }
 
@@ -409,7 +267,7 @@ static void autosave(const snapshot_t *snap)
     glk_put_buffer_stream(s, (char *)snap->vm, vm_size);
     put32(s, (glui32)linea_size);
     glk_put_buffer_stream(s, (char *)snap->linea, linea_size);
-    put32(s, image ? 1 : 0);
+    put32(s, picture.image ? 1 : 0);
     glk_stream_close(s, NULL);
 }
 
@@ -479,7 +337,7 @@ static int cb_input(void *context, int *len, char *string)
             glk_select(&ev);
             if (ev.type == evtype_Arrange) {
                 status_draw();
-                graphics_draw();
+                quengle_picture_redraw(&picture);
             }
         } while (ev.type != evtype_LineInput);
         if (!is_undo(line, ev.val1)) break;
@@ -622,11 +480,7 @@ void glk_main(void)
         glk_window_clear(main_window);
         status_text[0] = 0;
         status_draw();
-        image = 0;
-        if (graphics_window) {
-            glk_window_close(graphics_window, NULL);
-            graphics_window = NULL;
-        }
+        quengle_picture_close(&picture);
         undo_count = 0;
         /* a restarted game is a fresh start: its pictures off again */
         graphics_fed = 0;

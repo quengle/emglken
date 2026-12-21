@@ -106,16 +106,17 @@ add_executable(dmagnetic)
 add_sources(dmagnetic "dmagnetic/"
     SRCS dMagnetic.c linea/linea.c linea/gfx1loader.c linea/gfx2loader.c
         vm68k/vm68k.c vm68k/vm68k_decode.c vm68k/vm68k_loadstore.c)
-target_sources(dmagnetic PRIVATE src/quengle-dmagnetic.c)
+target_sources(dmagnetic PRIVATE src/quengle-dmagnetic.c src/quengle-picture.c)
 target_include_directories(dmagnetic PRIVATE dmagnetic dmagnetic/include dmagnetic/vm68k dmagnetic/linea)
 emglken_vm(dmagnetic)
 
 # quengle: level 9 by level 9 computing's own interpreter (dlevel9/: l9dev's c translation of their 68000 a-code
-# interpreter, apache 2.0), with quengle's glk driver in place of l9dev's terminal one: no GPL code. v3 / v4 text
+# interpreter, apache 2.0), with quengle's glk driver in place of l9dev's terminal one: no GPL code. v3 / v4, the pc
+# releases' pictures
 add_executable(dlevel9)
 add_sources(dlevel9 "dlevel9/"
     SRCS int.c stint.c pcint.c)
-target_sources(dlevel9 PRIVATE src/quengle-dlevel9.c)
+target_sources(dlevel9 PRIVATE src/quengle-dlevel9.c src/quengle-picture.c)
 target_include_directories(dlevel9 PRIVATE dlevel9)
 target_compile_definitions(dlevel9 PRIVATE EMBEDINT)
 target_compile_options(dlevel9 PRIVATE -Wno-implicit-function-declaration)
