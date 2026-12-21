@@ -425,6 +425,44 @@ static int is_pc1(const unsigned char *d)
     return (glui32)(d[0] | d[1] << 8) == 23 + (width * height + 1) / 2;
 }
 
+/* st: an atari st's screen memory. 16 colours (0x0RGB, 3 bits a channel), two zero bytes and a row's bytes over two,
+   the same for the rows, which bits of the last two words are used (a picture can be narrower than its rows); then
+   groups of 16 pixels as four words, one bit plane each */
+#define ST_HEADER 44
+
+static int is_st(const unsigned char *d, glui32 size)
+{
+    glui32 words = d[34] << 8 | d[35], rows = d[38] << 8 | d[39];
+    return size > ST_HEADER && !(d[32] | d[33] | d[36] | d[37]) && words && words % 4 == 0 && words <= 80 && rows
+        && rows <= 200 && size >= ST_HEADER + words * 2 * rows;
+}
+
+static unsigned char *decode_st(const unsigned char *d, int *w, int *h, glui32 *palette)
+{
+    int words = d[34] << 8 | d[35], height = d[38] << 8 | d[39], full = words * 4, width = full, i, x, y;
+    int last = d[42] << 8 | d[43];
+    unsigned char *pixels;
+    /* the last word's unused bits, at its end */
+    for (i = 0; i < 15 && !(last >> i & 1); i++) width--;
+    for (i = 0; i < 16; i++) {
+        int v = d[2 * i] << 8 | d[2 * i + 1];
+        palette[i] = (glui32)((((v >> 8) & 7) * 255 + 3) / 7) << 16 | (glui32)((((v >> 4) & 7) * 255 + 3) / 7) << 8
+                   | (glui32)(((v & 7) * 255 + 3) / 7);
+    }
+    if (!(pixels = malloc((size_t)width * height))) return NULL;
+    for (y = 0; y < height; y++)
+        for (x = 0; x < width; x++) {
+            const unsigned char *group = d + ST_HEADER + y * words * 2 + x / 16 * 8;
+            int plane, colour = 0;
+            for (plane = 0; plane < 4; plane++)
+                colour |= (group[plane * 2 + x % 16 / 8] >> (7 - x % 8) & 1) << plane;
+            pixels[y * width + x] = (unsigned char)colour;
+        }
+    *w = width;
+    *h = height;
+    return pixels;
+}
+
 /* c64: the 8-bit releases' pictures (on the spectrum's and the bbc's disks too), a commodore 64's multicolour screen:
    40 x 17 cells of 8 rows with four double-width pixels each, then a byte for each cell with two of its colours, then
    half a byte with the third; the last two bytes start with the background's */
@@ -460,17 +498,68 @@ static unsigned char *decode_c64(const unsigned char *d, int *w, int *h, glui32 
     return pixels;
 }
 
+/* pc2's header holds up: 16 colours of 3 bits a channel, a size that fits the screen, a first pixel */
+static int is_pc2(const unsigned char *d, glui32 size)
+{
+    int width, height, i;
+    if (size < 570) return 0;
+    for (i = 0; i < 16; i++)
+        if ((d[4 + 2 * i] & 0xf8) | (d[5 + 2 * i] & 0x88)) return 0;
+    width = d[36] << 8 | d[37];
+    height = d[38] << 8 | d[39];
+    return width > 0 && width <= 320 && height > 0 && height <= 200 && d[40] < 16;
+}
+
+/* a c64 file, whole or padded to the disk's 128-byte records, with or without the address it loads at: where its picture
+   starts, or -1 */
+static int c64_start(glui32 size)
+{
+    if (size == C64_SIZE || size == (C64_SIZE + 127) / 128 * 128) return 0;
+    return size == C64_SIZE + 2 ? 2 : -1;
+}
+
+/* the machines' own names for picture n: pc, st, squeezed st, bbc, c64 */
+static unsigned char *read_picture(int number, glui32 *size)
+{
+    static const char *const names[] = { "%d.PIC", "%d", "%d.SQU", "P.Pic%d", "PIC%d" };
+    char name[24];
+    unsigned char *d;
+    size_t i;
+    for (i = 0; i < sizeof names / sizeof *names; i++) {
+        snprintf(name, sizeof name, names[i], number);
+        if ((d = read_beside(name, size))) return d;
+    }
+    /* the +3's: all but the first in one file, in order */
+    if (number >= 2 && (d = read_beside("ALLPICS.PIC", size))) {
+        glui32 start = (glui32)(number - 2) * C64_SIZE;
+        if (*size >= start + C64_SIZE) {
+            memmove(d, d + start, C64_SIZE);
+            *size = C64_SIZE;
+            return d;
+        }
+        free(d);
+    }
+    return NULL;
+}
+
+static unsigned char *decode_picture(const unsigned char *d, glui32 size, int *w, int *h, glui32 *palette)
+{
+    int start;
+    if (size > 40 && is_pc1(d)) return decode_pc1(d, size, w, h, palette);
+    if (is_st(d, size)) return decode_st(d, w, h, palette);
+    if (is_pc2(d, size)) return decode_pc2(d, size, w, h, palette);
+    /* nothing but its size to know it by, and a pc picture can have that too */
+    return (start = c64_start(size)) >= 0 ? decode_c64(d + start, w, h, palette) : NULL;
+}
+
 static void show_picture(int number)
 {
-    char name[16];
     glui32 size, palette[16];
-    unsigned char *d, *pixels = NULL;
+    unsigned char *d, *pixels;
     int w = 0, h = 0;
     if (!glk_gestalt(gestalt_Graphics, 0)) return;
-    snprintf(name, sizeof name, "%d.PIC", number);
-    if (!(d = read_beside(name, &size))) return;
-    if (size == C64_SIZE) pixels = decode_c64(d, &w, &h, palette);
-    else if (size > 40) pixels = is_pc1(d) ? decode_pc1(d, size, &w, &h, palette) : decode_pc2(d, size, &w, &h, palette);
+    if (!(d = read_picture(number, &size))) return;
+    pixels = decode_picture(d, size, &w, &h, palette);
     free(d);
     if (!pixels) return;
     picture_number = number;
