@@ -137,7 +137,7 @@ bool resetins = false;
 bool restartins = false;
 bool popins = false;
 uint16_t breakpointaddress = 0;
-uint8_t textmode = 0;
+uint8_t textmode = 1; // quengle: pictures on, as in the 8-bit releases (0 in INT.S): adrian mole never turns them on
 char debuggingstatus = 0;
 int tracedinstructions = 0;
 
@@ -194,6 +194,9 @@ void (*jumptable[])(uint8_t) = {
   ilins
 };
 
+static const struct _place *resumeplace = NULL; // quengle
+static void resumeloops(int level);
+static void aftergosub(uint8_t *retaddr);
 //--
 void intinitloadpics(void *freememory, void *startacode, bool startdebug) {
   enddata = freememory;
@@ -393,6 +396,27 @@ void intstart2() {
       *PhysicalBase = 0x00700f00; // 0x000eeffe -> 0xfeef0e00
     }
 
+    // quengle: back to a place
+    if (resumeplace) {
+      workspace = resumeplace->workspace;
+      randomseed = resumeplace->seed;
+      lastchar = resumeplace->lastchar;
+      pendspace = resumeplace->pendspace;
+      memcpy(wrapbuffer, resumeplace->unprinted, sizeof wrapbuffer);
+      wrapbufferpointer = wrapbuffer + resumeplace->unprintedlength;
+      if (resumeplace->reading) {
+        strcpy(ibuff, resumeplace->unread);
+        ibuffpointer = ibuff;
+      }
+      memcpy(obuff, resumeplace->word, sizeof obuff);
+      keywordnumber = resumeplace->keyword;
+      wordcase = resumeplace->wordcase;
+      textmode = resumeplace->textmode;
+      resumeloops(0);
+      popins = false;
+      resetins = false;
+    }
+
     // get and execute instruction
     while (!retins && !restartins) {
       instructionloop();
@@ -404,16 +428,62 @@ void intstart2() {
   }
 }
 
-// quengle: how deep in gosubs the interpreter runs (each one is a nested instructionloop): the front end tells the
-// game's main input from the same input routine called deeper (a yes / no question)
-int quengle_depth = 0;
+// quengle: a place in a game, to continue at (quengle_place, quengle_resume). each gosub is a nested instructionloop,
+// so where they return to is noted as they're made, and a resume nests the same loops again
+static int depth = 0;
+static uint16_t returns[quengle_maxdepth];
+static uint8_t *instruction = NULL; // the one running
 // quengle: no line breaks for width: the display wraps the text itself
 bool quengle_nowrap = false;
 
-void instructionloop() {
-  quengle_depth++;
+bool quengle_place(struct _place *place) {
+  if (huge || depth > quengle_maxdepth) return false;
+  place->workspace = workspace;
+  place->seed = randomseed;
+  place->instruction = instruction - acodeptr;
+  place->gosubs = depth - 1;
+  memcpy(place->returns, returns, sizeof returns);
+  place->lastchar = lastchar;
+  place->pendspace = pendspace;
+  memcpy(place->unprinted, wrapbuffer, sizeof wrapbuffer);
+  place->unprintedlength = wrapbufferpointer - wrapbuffer;
+  place->reading = ibuffpointer != NULL;
+  if (ibuffpointer) snprintf(place->unread, sizeof place->unread, "%s", ibuffpointer);
+  memcpy(place->word, obuff, sizeof obuff);
+  place->keyword = keywordnumber;
+  place->wordcase = wordcase;
+  place->textmode = textmode;
+  return true;
+}
+
+void quengle_resume(const struct _place *place) {
+  resumeplace = place;
+}
+
+// the loops down to the place's, then the rest of each as intgosub has it
+static void resumeloops(int level) {
+  int gosubs = resumeplace ? resumeplace->gosubs : 0;
+  depth++;
+  if (level < gosubs) {
+    uint8_t *retaddr = acodeptr + (returns[level] = resumeplace->returns[level]);
+    resumeloops(level + 1);
+    aftergosub(retaddr);
+    if (retins || popins || resetins || restartins) {
+      depth--;
+      return;
+    }
+  } else {
+    pc = acodeptr + resumeplace->instruction;
+    resumeplace = NULL;
+  }
   instructionloop2();
-  quengle_depth--;
+  depth--;
+}
+
+void instructionloop() {
+  depth++;
+  instructionloop2();
+  depth--;
 }
 
 void instructionloop2() {
@@ -423,6 +493,7 @@ void instructionloop2() {
       retins = true;
     } else {
       debugging();
+      instruction = pc; // quengle
       executeinstruction(*pc++);
     }
     if (retins || popins || resetins || restartins) return;
@@ -652,8 +723,13 @@ void intgoto(uint8_t code) {
 void intgosub(uint8_t code) {
   uint8_t *address = getaddr(code);
   uint8_t *retaddr = pc;
+  if (depth && depth <= quengle_maxdepth) returns[depth - 1] = retaddr - acodeptr; // quengle
   pc = address;
   instructionloop(); // stack loops
+  aftergosub(retaddr);
+}
+
+static void aftergosub(uint8_t *retaddr) {
   if (popins) {
     popins = false;
     vartable[popvar] = retaddr - acodeptr;

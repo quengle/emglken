@@ -4,10 +4,9 @@
    data (gamedat1.dat …), with the pictures of the pc releases (n.PIC beside the game: pc1 plain, pc2 compressed),
    those of the 8-bit disks (c64)
    and the line drawings of the 8-bit ones (gint.c, quengle-gint.c). v2 games run in our own int2.c.
-   autosave and continue: the game's workspace (its variables and lists, all a level 9 save holds) and what the
-   picture shows at the game's main input, the first line it asks for in a session. a continue runs the game quietly
-   to that input, then puts the workspace back. undo is the games' own (oops: ram save and ram restore, kept here in
-   memory) */
+   autosave: the game's place (quengle_place: its workspace, all a level 9 save holds, and where it runs) at each line
+   it asks for and at a wait for a key; a continue starts there. undo is the games' own (oops: ram save and ram
+   restore, kept here in memory) */
 
 #include <stdarg.h>
 #include <stddef.h>
@@ -24,9 +23,11 @@
 #define autorunsize 32000
 /* a key poll waits this long for a key, as level 9's own did (1/50 s): long walks (go to) can be stopped */
 #define POLL_MS 20
+/* this many polls in a row are a wait */
+#define WAIT_POLLS 5
 
 static const char *autosave_path = "/autosave/dlevel9.sav";
-static const char autosave_magic[8] = "QDL9SAV3";
+static const char autosave_magic[8] = "QDL9SAV6";
 
 /* what driver.c defines that the interpreter uses */
 void *endmemory = NULL;
@@ -48,25 +49,15 @@ static char *game_path;
 /* the picture showing (its number: the autosave's, for a continue) */
 static quengle_picture_t shown;
 static int picture_number;
-static int saved_picture;
 /* int.c's: pictures on (the games' words / pictures commands) */
 extern uint8_t textmode;
-static uint8_t saved_textmode;
-/* a line drawing showing, or saved */
+/* a line drawing showing */
 static int drawing_shown;
-static int saved_drawing;
 static unsigned char drawing[GINT_SAVED_SIZE];
 
-/* the main input: where the first line was asked for (pc into the a-code, gosub depth) */
-static int main_known;
-static long main_pc;
-static int main_depth;
-/* a continue: quiet until the main input, then the saved workspace */
-static int continuing;
-static struct _workspace saved_workspace;
-static uint16_t saved_seed;
-/* the part the main input was found in: a new part (chainprog) has its own */
-static char main_part;
+static struct _place place;
+/* a wait for a key: the polls since the game last printed or got one, and whether it's saved */
+static int idle_polls;
 
 glkunix_argumentlist_t glkunix_arguments[] = {
     { "", glkunix_arg_ValueFollows, "filename: the game's data (gamedat1.dat …)" },
@@ -85,7 +76,7 @@ int glkunix_startup_code(glkunix_startup_t *data)
 
 static void put_char(char c)
 {
-    if (continuing) return;
+    idle_polls = 0;
     if (c == lf || c == cr) glk_put_char_stream(glk_window_get_stream(main_window), '\n');
     else if ((unsigned char)c >= ' ') glk_put_char_stream(glk_window_get_stream(main_window), (unsigned char)c);
 }
@@ -108,7 +99,7 @@ static void show_drawing(void)
     static unsigned char pixels[(GINT_WIDTH - 1) * GINT_HEIGHT];
     glui32 palette[4];
     int i;
-    if (continuing || !quengle_gint_screen.changed) return;
+    if (!quengle_gint_screen.changed) return;
     quengle_gint_screen.changed = false;
     if (!glk_gestalt(gestalt_Graphics, 0)) return;
     if (!quengle_gint_screen.drawn) {
@@ -133,7 +124,6 @@ static void show_drawing(void)
 static char get_key(glui32 ms)
 {
     event_t ev;
-    if (continuing) return ' ';
     show_drawing();
     glk_request_char_event(main_window);
     if (ms) glk_request_timer_events(ms);
@@ -148,6 +138,7 @@ static char get_key(glui32 ms)
         }
     }
     if (ms) glk_request_timer_events(0);
+    idle_polls = 0;
     if (ev.val1 == keycode_Return) return cr;
     if (ev.val1 == keycode_Delete) return 8;
     return ev.val1 < 256 ? (char)ev.val1 : 0;
@@ -187,20 +178,99 @@ static char current_part(void)
     return c >= '1' && c <= '9' ? c : '1';
 }
 
+/* the games keep every move for oops, a hundred or more, in numbered slots of the interpreter's memory: the last
+   ones go into the autosave, as what's different from the place's workspace */
+#define KEPT_MOVES 32
+static int moves[KEPT_MOVES], move_count; /* slots, the oldest first */
+static struct _workspace kept[KEPT_MOVES];
+static int kept_waiting; /* read from an autosave, not yet back in the slots */
+extern void *startramsavearea;
+
+static struct _workspace *move_slot(int n)
+{
+    return (struct _workspace *)startramsavearea + n;
+}
+
+static void moves_back(void)
+{
+    int i;
+    if (!kept_waiting) return;
+    kept_waiting = 0;
+    for (i = 0; i < move_count; i++) *move_slot(moves[i]) = kept[i];
+}
+
+static void move_kept(int slot)
+{
+    int i, n = 0;
+    for (i = 0; i < move_count; i++)
+        if (moves[i] != slot) moves[n++] = moves[i];
+    if (n == KEPT_MOVES) memmove(moves, moves + 1, --n * sizeof *moves);
+    moves[n++] = slot;
+    move_count = n;
+}
+
+static void put16(strid_t s, int v)
+{
+    glk_put_char_stream(s, (unsigned char)(v >> 8));
+    glk_put_char_stream(s, (unsigned char)v);
+}
+
+static int get16(strid_t s)
+{
+    int hi = glk_get_char_stream(s), lo = glk_get_char_stream(s);
+    return hi < 0 || lo < 0 ? -1 : hi << 8 | lo;
+}
+
+static void write_moves(strid_t s)
+{
+    const unsigned char *now = (unsigned char *)&place.workspace;
+    int i, at, n;
+    put16(s, move_count);
+    for (i = 0; i < move_count; i++) {
+        const unsigned char *then = (unsigned char *)move_slot(moves[i]);
+        for (at = n = 0; at < (int)sizeof place.workspace; at++) n += then[at] != now[at];
+        put16(s, moves[i]);
+        put16(s, n);
+        for (at = 0; at < (int)sizeof place.workspace; at++)
+            if (then[at] != now[at]) {
+                put16(s, at);
+                glk_put_char_stream(s, then[at]);
+            }
+    }
+}
+
+static bool read_moves(strid_t s)
+{
+    int i, count = get16(s);
+    if (count < 0 || count > KEPT_MOVES) return false;
+    for (i = 0; i < count; i++) {
+        int slot = get16(s), n = get16(s);
+        if (slot < 0 || slot > 255 || n < 0) return false;
+        moves[i] = slot;
+        kept[i] = place.workspace;
+        while (n--) {
+            int at = get16(s), byte = glk_get_char_stream(s);
+            if (at < 0 || at >= (int)sizeof place.workspace || byte < 0) return false;
+            ((unsigned char *)&kept[i])[at] = (unsigned char)byte;
+        }
+    }
+    move_count = count;
+    kept_waiting = 1;
+    return true;
+}
+
 static void autosave(void)
 {
-    strid_t s = autosave_stream(filemode_Write);
-    char part = current_part();
+    strid_t s;
     int number = shown.image && !drawing_shown ? picture_number : 0;
-    if (!s) return;
+    moves_back();
+    if (!quengle_place(&place) || !(s = autosave_stream(filemode_Write))) return;
     glk_put_buffer_stream(s, (char *)autosave_magic, 8);
-    glk_put_char_stream(s, (unsigned char)part);
-    glk_put_char_stream(s, randomseed >> 8);
-    glk_put_char_stream(s, randomseed & 0xff);
-    glk_put_buffer_stream(s, (char *)&workspace, sizeof workspace);
+    glk_put_char_stream(s, (unsigned char)current_part());
+    glk_put_buffer_stream(s, (char *)&place, sizeof place);
+    write_moves(s);
     glk_put_char_stream(s, number >> 8);
     glk_put_char_stream(s, number & 0xff);
-    glk_put_char_stream(s, textmode);
     glk_put_char_stream(s, (unsigned char)drawing_shown);
     if (drawing_shown) {
         quengle_gint_pack(drawing);
@@ -209,29 +279,32 @@ static void autosave(void)
     glk_stream_close(s, NULL);
 }
 
-/* the saved workspace, and its part named into game_path; 0 if there's none or it doesn't fit */
-static int autosave_read(void)
+static void show_picture(int number);
+
+/* the saved place, its part named into game_path and its picture shown; false if there's none or it doesn't fit */
+static bool autosave_read(void)
 {
     char magic[8];
-    int ok = 0, part, hi, lo, hi2, lo2, mode, drawn;
+    int part = 0, hi = 0, lo = 0, drawn = 0;
     strid_t s = autosave_stream(filemode_Read);
-    if (!s) return 0;
-    if (glk_get_buffer_stream(s, magic, 8) == 8 && memcmp(magic, autosave_magic, 8) == 0
-        && (part = glk_get_char_stream(s)) >= '1' && part <= '9' && (hi = glk_get_char_stream(s)) >= 0
-        && (lo = glk_get_char_stream(s)) >= 0
-        && glk_get_buffer_stream(s, (char *)&saved_workspace, sizeof saved_workspace) == sizeof saved_workspace
-        && (hi2 = glk_get_char_stream(s)) >= 0 && (lo2 = glk_get_char_stream(s)) >= 0
-        && (mode = glk_get_char_stream(s)) >= 0 && (drawn = glk_get_char_stream(s)) >= 0
-        && (!drawn || glk_get_buffer_stream(s, (char *)drawing, sizeof drawing) == sizeof drawing)) {
-        saved_picture = hi2 << 8 | lo2;
-        saved_textmode = (uint8_t)mode;
-        saved_drawing = drawn;
-        if (part != current_part()) game_path[strlen(game_path) - 5] = (char)part;
-        saved_seed = (uint16_t)(hi << 8 | lo);
-        ok = 1;
-    }
+    bool ok;
+    if (!s) return false;
+    ok = glk_get_buffer_stream(s, magic, 8) == 8 && memcmp(magic, autosave_magic, 8) == 0
+        && (part = glk_get_char_stream(s)) >= '1' && part <= '9'
+        && glk_get_buffer_stream(s, (char *)&place, sizeof place) == sizeof place && place.gosubs < quengle_maxdepth
+        && read_moves(s)
+        && (hi = glk_get_char_stream(s)) >= 0 && (lo = glk_get_char_stream(s)) >= 0
+        && (drawn = glk_get_char_stream(s)) >= 0
+        && (!drawn || glk_get_buffer_stream(s, (char *)drawing, sizeof drawing) == sizeof drawing);
     glk_stream_close(s, NULL);
-    return ok;
+    if (!ok) {
+        move_count = kept_waiting = 0;
+        return false;
+    }
+    if (part != current_part()) game_path[strlen(game_path) - 5] = (char)part;
+    if (hi << 8 | lo) show_picture(hi << 8 | lo);
+    if (drawn) quengle_gint_unpack(drawing);
+    return true;
 }
 
 /* ---- pictures */
@@ -410,31 +483,8 @@ static void input_line(char *buffer)
 {
     static char line[256];
     event_t ev;
-    long here = pc - acodeptr;
-
-    if (!main_known || main_part != current_part()) {
-        main_known = 1;
-        main_part = current_part();
-        main_pc = here;
-        main_depth = quengle_depth;
-    }
-    if (here == main_pc && quengle_depth == main_depth) {
-        if (continuing) {
-            /* back where the autosave was taken: the player's place */
-            memcpy(&workspace, &saved_workspace, sizeof workspace);
-            randomseed = saved_seed;
-            continuing = 0;
-            textmode = saved_textmode;
-            if (saved_picture) show_picture(saved_picture);
-            /* the quiet run drew the start's picture: the saved one, or none */
-            if (saved_drawing) quengle_gint_unpack(drawing);
-            else quengle_gint_screen.changed = false;
-        }
-        show_drawing();
-        autosave();
-    }
-
     show_drawing();
+    autosave();
     glk_request_line_event(main_window, line, sizeof line - 1, 0);
     do {
         glk_select(&ev);
@@ -665,7 +715,12 @@ void driver(int code, void *buffer)
         put_char(*(char *)buffer);
         break;
     case osrdchdcode:
-        /* a poll: a key if one's pressed now */
+        /* a poll: a key if one's pressed now. polled again and again with nothing printed, the game waits for one (a
+           menu): a place to continue at */
+        if (++idle_polls == WAIT_POLLS) {
+            show_drawing();
+            autosave();
+        }
         *(char *)buffer = get_key(POLL_MS);
         break;
     case inputlinedcode:
@@ -696,7 +751,9 @@ void driver(int code, void *buffer)
     case ramsavedcode: {
         void **b = buffer;
         if (initram(b)) {
+            moves_back();
             memcpy(b[2], b[0], (uint8_t *)b[1] - (uint8_t *)b[0]);
+            move_kept((int)((struct _workspace *)b[2] - move_slot(0)));
             *(uint8_t *)buffer = 0;
         }
         break;
@@ -704,6 +761,7 @@ void driver(int code, void *buffer)
     case ramloaddcode: {
         void **b = buffer;
         if (initram(b)) {
+            moves_back();
             memcpy(b[0], b[2], (uint8_t *)b[1] - (uint8_t *)b[0]);
             *(uint8_t *)buffer = 0;
         }
@@ -715,15 +773,14 @@ void driver(int code, void *buffer)
         break;
     }
     case displayhirescode: {
-        /* the picture's number (big-endian), then where on the original's screen: shown at once. a continue's run
-           up to the main input shows none */
+        /* the picture's number (big-endian), then where on the original's screen: shown at once */
         unsigned char *b = buffer;
-        if (!continuing) show_picture(b[0] << 8 | b[1]);
+        show_picture(b[0] << 8 | b[1]);
         break;
     }
     case settextdcode:
         /* pictures off (the words command) */
-        if (!continuing) quengle_picture_close(&shown);
+        quengle_picture_close(&shown);
         drawing_shown = 0;
         quengle_gint_screen.changed = false;
         break;
@@ -751,7 +808,7 @@ void glk_main(void)
     if (run_v2()) return;
     quengle_nowrap = true;
     gamedatafilename = game_path;
-    continuing = autosave_read();
+    if (autosave_read()) quengle_resume(&place);
     {
         uint16_t r = 0;
         getentropy(&r, sizeof r);

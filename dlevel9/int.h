@@ -63,8 +63,27 @@ void wrapreset();
 void instructionloop();
 void instructionloop2();
 // quengle
-extern int quengle_depth;
 extern bool quengle_nowrap;
+#define quengle_maxdepth 128
+struct _place {
+  struct _workspace workspace;
+  uint16_t seed;
+  uint16_t instruction; // from the a-code's start: it runs again
+  uint16_t gosubs;
+  uint16_t returns[quengle_maxdepth];
+  char lastchar, pendspace;
+  char unprinted[32]; // held back for its line break
+  uint8_t unprintedlength;
+  char unread[256], word[33]; // the rest of the input line, and the word read last
+  bool reading;
+  uint16_t keyword;
+  bool wordcase;
+  uint8_t textmode;
+};
+// the place of the instruction running; false: it can't be kept
+bool quengle_place(struct _place *place);
+// before intstart: start there (kept by the caller)
+void quengle_resume(const struct _place *place);
 extern char *gamedatafilename;
 extern struct _fcb savedriverblock;
 extern uint8_t *acodeend;
