@@ -110,6 +110,19 @@ target_sources(dmagnetic PRIVATE src/quengle-dmagnetic.c)
 target_include_directories(dmagnetic PRIVATE dmagnetic dmagnetic/include dmagnetic/vm68k dmagnetic/linea)
 emglken_vm(dmagnetic)
 
+# quengle: level 9 by level 9 computing's own interpreter (dlevel9/: l9dev's c translation of their 68000 a-code
+# interpreter, apache 2.0), with quengle's glk driver in place of l9dev's terminal one: no GPL code. v3 / v4 text
+add_executable(dlevel9)
+add_sources(dlevel9 "dlevel9/"
+    SRCS int.c stint.c pcint.c)
+target_sources(dlevel9 PRIVATE src/quengle-dlevel9.c)
+target_include_directories(dlevel9 PRIVATE dlevel9)
+target_compile_definitions(dlevel9 PRIVATE EMBEDINT)
+target_compile_options(dlevel9 PRIVATE -Wno-implicit-function-declaration)
+emglken_vm(dlevel9)
+# gosubs nest as c calls, and a line is asked for deep in them
+target_link_options(dlevel9 PRIVATE -sASYNCIFY_STACK_SIZE=65536)
+
 # quengle: scottfree, spatterlight's (scott adams; GPL-2: only in builds with QUENGLE_SCOTT, see HANDOFF). autosave
 # in scott_meta.c (QUENGLE), stdio over glk streams by quengle-stdio.h
 set(GT "garglk/terps/")
