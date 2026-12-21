@@ -250,6 +250,8 @@ static int lookup(const char *input, size_t length)
     size_t i = 0;
     bool same = true;
     for (; at < datalength; i++, at++) {
+      // a 0 ends the dictionary, as the original search has it: what follows isn't words (emerald isle's "5")
+      if (!byte(at)) return whole >= 0 ? whole : found;
       if (i < length && (byte(at) & 0x7f) != toupper((unsigned char)input[i])) same = false;
       if (byte(at) & 0x80) break;
     }

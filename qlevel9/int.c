@@ -120,7 +120,7 @@ char wrapbuffer[32];
 
 char obuff[33]; // lower case input buff
 char ibuff[500]; // ascii input buffer
-uint8_t nchars = 0;
+uint16_t nchars = 0; // quengle: 16 bits: unwrapped (quengle_nowrap), a 256-character paragraph wrapped the count to 0 and lost its line break
 char lastchar = 0;
 uint8_t width = 0;
 uint8_t lastheader = 0;

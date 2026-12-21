@@ -307,6 +307,18 @@ static bool autosave_read(void)
     return true;
 }
 
+/* the game's random seed, from the page's crypto.getRandomValues (emscripten's getentropy): fixed for runs that must
+   repeat. the page's first 4 bytes are passed over: level 9 games' seeded runs (the walkthroughs, a player's chosen
+   seed) were made with the seed in the next 2, where the earlier front end took it */
+static uint16_t page_seed(void)
+{
+    uint32_t skipped;
+    uint16_t seed = 0;
+    getentropy(&skipped, sizeof skipped);
+    getentropy(&seed, sizeof seed);
+    return seed;
+}
+
 /* ---- pictures */
 
 /* a whole file beside the game, by its name */
@@ -851,7 +863,7 @@ static bool run_v2(void)
     if (autosave2_read()) {
         v2_run(true);
     } else {
-        getentropy(&v2_state.seed, sizeof v2_state.seed);
+        v2_state.seed = page_seed();
         v2_run(false);
     }
     show_drawing();
@@ -878,6 +890,10 @@ static void load_file(struct _fcb *fcb)
         *(char *)fcb = 1;
         return;
     }
+    /* a later part: its text a paragraph of its own, not run on from the last one's "press ENTER." */
+    static bool part_loaded;
+    if (part_loaded) prs("\n\n");
+    part_loaded = true;
     n = glk_get_buffer_stream(s, fcb->start, 0x30000);
     glk_stream_close(s, NULL);
     fcb->end = (uint8_t *)fcb->start + n;
@@ -1033,8 +1049,7 @@ void glk_main(void)
     gamedatafilename = game_path;
     if (autosave_read()) quengle_resume(&place);
     {
-        uint16_t r = 0;
-        getentropy(&r, sizeof r);
+        uint16_t r = page_seed();
         setrandomseed = r ? r : 1;
     }
     intstart();
