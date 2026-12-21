@@ -100,6 +100,16 @@ emglken_vm(magnetic)
 target_compile_definitions(magnetic PRIVATE MAGNETIC_GLKUNIX QUENGLE)
 target_compile_options(magnetic PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/src/quengle-magstdio.h -Wno-implicit-function-declaration)
 
+# quengle: magnetic scrolls by dMagnetic (thomas dettbarn, BSD-2, dmagnetic/), with quengle's own glk front end:
+# no GPL code, so no permission needed from magnetic 2.3's authors. autosave in src/quengle-dmagnetic.c
+add_executable(dmagnetic)
+add_sources(dmagnetic "dmagnetic/"
+    SRCS dMagnetic.c linea/linea.c linea/gfx1loader.c linea/gfx2loader.c
+        vm68k/vm68k.c vm68k/vm68k_decode.c vm68k/vm68k_loadstore.c)
+target_sources(dmagnetic PRIVATE src/quengle-dmagnetic.c)
+target_include_directories(dmagnetic PRIVATE dmagnetic dmagnetic/include dmagnetic/vm68k dmagnetic/linea)
+emglken_vm(dmagnetic)
+
 # quengle: scottfree, spatterlight's (scott adams; GPL-2: only in builds with QUENGLE_SCOTT, see HANDOFF). autosave
 # in scott_meta.c (QUENGLE), stdio over glk streams by quengle-stdio.h
 set(GT "garglk/terps/")
