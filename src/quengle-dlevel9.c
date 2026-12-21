@@ -1,7 +1,8 @@
 /* quengle: a glk driver for level 9's own interpreter (dlevel9/: int.c, stint.c, pcint.c, a c translation of level 9
    computing's 68000 a-code interpreter, apache 2.0, from github.com/MikeTheTechie/Level9-Public l9dev). it stands in
    for l9dev's terminal driver.c: the interpreter calls driver(code, buffer) for its input and output. v3 and v4 game
-   data (gamedat1.dat …), with the pictures of the pc releases (n.PIC beside the game: pc1 plain, pc2 compressed)
+   data (gamedat1.dat …), with the pictures of the pc releases (n.PIC beside the game: pc1 plain, pc2 compressed),
+   those of the 8-bit disks (c64)
    and the line drawings of the 8-bit ones (gint.c, quengle-gint.c). v2 games run in our own int2.c.
    autosave and continue: the game's workspace (its variables and lists, all a level 9 save holds) and what the
    picture shows at the game's main input, the first line it asks for in a session. a continue runs the game quietly
@@ -336,6 +337,41 @@ static int is_pc1(const unsigned char *d)
     return (glui32)(d[0] | d[1] << 8) == 23 + (width * height + 1) / 2;
 }
 
+/* c64: the 8-bit releases' pictures (on the spectrum's and the bbc's disks too), a commodore 64's multicolour screen:
+   40 x 17 cells of 8 rows with four double-width pixels each, then a byte for each cell with two of its colours, then
+   half a byte with the third; the last two bytes start with the background's */
+#define C64_COLUMNS 40
+#define C64_ROWS 17
+#define C64_CELLS (C64_COLUMNS * C64_ROWS)
+#define C64_SIZE (C64_CELLS * 8 + C64_CELLS + C64_CELLS / 2 + 2)
+
+static unsigned char *decode_c64(const unsigned char *d, int *w, int *h, glui32 *palette)
+{
+    static const glui32 colours[16] = {
+        0x000000, 0xffffff, 0x883932, 0x67b6bd, 0x8b3f96, 0x55a049, 0x40318d, 0xbfce72,
+        0x8b5429, 0x574200, 0xb86962, 0x505050, 0x787878, 0x94e089, 0x7869c4, 0x9f9f9f
+    };
+    int width = C64_COLUMNS * 8, cell, row, x;
+    unsigned char *pixels = malloc((size_t)width * C64_ROWS * 8);
+    if (!pixels) return NULL;
+    memcpy(palette, colours, sizeof colours);
+    for (cell = 0; cell < C64_CELLS; cell++) {
+        unsigned char two = d[C64_CELLS * 8 + cell], third = d[C64_CELLS * 9 + cell / 2];
+        unsigned char in[4];
+        in[0] = d[C64_SIZE - 2] & 0x0f;
+        in[1] = two >> 4;
+        in[2] = two & 0x0f;
+        in[3] = cell % 2 ? third & 0x0f : third >> 4;
+        for (row = 0; row < 8; row++) {
+            unsigned char *to = pixels + (cell / C64_COLUMNS * 8 + row) * width + cell % C64_COLUMNS * 8;
+            for (x = 0; x < 8; x++) to[x] = in[d[cell * 8 + row] >> (6 - x / 2 * 2) & 3];
+        }
+    }
+    *w = width;
+    *h = C64_ROWS * 8;
+    return pixels;
+}
+
 static void show_picture(int number)
 {
     char name[16];
@@ -345,7 +381,8 @@ static void show_picture(int number)
     if (!glk_gestalt(gestalt_Graphics, 0)) return;
     snprintf(name, sizeof name, "%d.PIC", number);
     if (!(d = read_beside(name, &size))) return;
-    if (size > 40) pixels = is_pc1(d) ? decode_pc1(d, size, &w, &h, palette) : decode_pc2(d, size, &w, &h, palette);
+    if (size == C64_SIZE) pixels = decode_c64(d, &w, &h, palette);
+    else if (size > 40) pixels = is_pc1(d) ? decode_pc1(d, size, &w, &h, palette) : decode_pc2(d, size, &w, &h, palette);
     free(d);
     if (!pixels) return;
     picture_number = number;
