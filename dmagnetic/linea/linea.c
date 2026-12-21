@@ -300,7 +300,8 @@ int lineA_newchar(tLineA* pLineA,unsigned char c,unsigned char controlD2,unsigne
 			// The sliding puzzle ends with the phrase "As the blocks slide into their final position". Or with two newlines.
 			pLineA->jinxterslide=0;
 		}
-	} else if (c==0x5e && pLineA->lastchar==0x2d) {
+	} else if (c==0x5e && pLineA->lastchar==0x2d && pLineA->textbuf_writeidx>=2 && pLineA->textbuf[pLineA->textbuf_writeidx-2]==':') {
+		// quengle: ":-" (jinxter's "look something like this:-"), not any "-": fish's terminal prompts end in one
 		pLineA->jinxterslide=1;
 	}
 
@@ -347,8 +348,10 @@ int lineA_newchar(tLineA* pLineA,unsigned char c,unsigned char controlD2,unsigne
 		}
 		else if (!(pLineA->jinxterslide))
 		{
-			// quengle: a headline keeps its tab, which sets the score apart at the status line's right
-			if ((c2==9 && !flag_headline) || c2=='_') c2=' ';
+			// quengle: tabs stay, as magnetic 2.3 sends them (wonderland's jury roster; the status line's score)
+			if (c2=='_') c2=' ';
+			// quengle: version 4 games start lines without the space after a line break, as magnetic 2.3 prints them
+			if (c2==' ' && pLineA->lastchar==0x0a && pLineA->version>=4 && !flag_headline) return 0;
 			if (flag_headline && (c2==0x5f || c2==0x40)) c2=' ';	// in a headline, those are the control codes for a space.
 			if (c2==0x40) 	// '@' is a special character
 			{
@@ -391,7 +394,7 @@ int lineA_newchar(tLineA* pLineA,unsigned char c,unsigned char controlD2,unsigne
 			if (	//allow multiple spaces in certain scenarios
 					flag_headline || pLineA->lastchar!=' ' || c2!=' ')	// combine multiple spaces into a single one.
 			{	
-				if (c2==0x0a || (c2==9 && flag_headline) || (c2>=32 && c2<127 && c2!='@')) 
+				if (c2==0x0a || c2==9 || (c2>=32 && c2<127 && c2!='@')) 
 				{
 					if (flag_headline) 
 					{
@@ -698,7 +701,7 @@ int lineA_singlestep(void* hLineA,void* hVM68k,unsigned short opcode)
 						break;
 					case 10:	// quengle: the windows magnetic windows opens (hints, items, map, compass): none
 						{	// here, so the game's command gets an answer, as magnetic 2.3 gives one without them
-							const char* msg=(READ_INT8BE(pVM68k->memory,pVM68k->a[1]+3)==4) ? "[Hints are not available.]\n" : "[This function is not supported.]\n";
+							const char* msg=(READ_INT8BE(pVM68k->memory,pVM68k->a[1]+3)==4) ? "[The hints are under Documents on the game's page.]\n" : "[This function is not supported.]\n";
 							while (*msg) lineA_newchar(pLineA,(unsigned char)*msg++,0,0);
 						}
 						break;
