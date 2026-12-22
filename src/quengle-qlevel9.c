@@ -10,6 +10,8 @@
 
 #include <stdarg.h>
 #include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/random.h>
 
 #include "glk.h"
@@ -59,16 +61,26 @@ static struct _place place;
 /* a wait for a key: the polls since the game last printed or got one, and whether it's saved */
 static int idle_polls;
 
+/* -seed n (test runs): the engine's seed, random numbers and clock fixed as the native walkthrough harnesses fix them, so
+   a route planned there plays the same in the app. 0: from the page */
+static uint16_t fixed_seed;
+
 glkunix_argumentlist_t glkunix_arguments[] = {
+    { "-seed", glkunix_arg_NumberValue, "-seed NUM: fixed random seed (test runs)" },
     { "", glkunix_arg_ValueFollows, "filename: the game's data (gamedat1.dat …)" },
     { NULL, glkunix_arg_End, NULL }
 };
 
 int glkunix_startup_code(glkunix_startup_t *data)
 {
-    if (data->argc < 2) return FALSE;
+    int i = 1;
+    if (data->argc > 3 && !strcmp(data->argv[1], "-seed")) {
+        fixed_seed = (uint16_t)atoi(data->argv[2]);
+        i = 3;
+    }
+    if (data->argc <= i) return FALSE;
     /* chainprog writes the next part's number into the name: a copy of our own */
-    game_path = strdup(data->argv[1]);
+    game_path = strdup(data->argv[i]);
     return game_path != NULL;
 }
 
@@ -314,6 +326,7 @@ static uint16_t page_seed(void)
 {
     uint32_t skipped;
     uint16_t seed = 0;
+    if (fixed_seed) return fixed_seed;
     getentropy(&skipped, sizeof skipped);
     getentropy(&seed, sizeof seed);
     return seed;
@@ -682,11 +695,12 @@ static void expand_x(char *line)
 
 static void input_line(char *buffer)
 {
-    static char line[256];
+    /* room for "examine" after the longest line (the game's own buffer takes 500) */
+    static char line[512];
     event_t ev;
     show_drawing();
     autosave();
-    glk_request_line_event(main_window, line, sizeof line - 1, 0);
+    glk_request_line_event(main_window, line, 240, 0);
     do {
         glk_select(&ev);
         if (ev.type == evtype_Arrange) quengle_picture_redraw(&shown);
@@ -976,13 +990,18 @@ void driver(int code, void *buffer)
         break;
     case randomnumberdcode: {
         /* from the page's crypto.getRandomValues (emscripten's getentropy): seeded for runs that must repeat */
-        uint16_t r = 0;
-        getentropy(&r, sizeof r);
+        uint16_t r = fixed_seed;
+        if (!r) getentropy(&r, sizeof r);
         *(uint16_t *)buffer = r ? r : 1;
         break;
     }
     case getclockdcode: {
         glktimeval_t t;
+        /* some games take randomness from the clock (adrian mole's diary): stopped in a seeded test run */
+        if (fixed_seed) {
+            *(uint32_t *)buffer = 0;
+            break;
+        }
         glk_current_time(&t);
         *(uint32_t *)buffer = (uint32_t)(t.low_sec * 50 + t.microsec / 20000);
         break;

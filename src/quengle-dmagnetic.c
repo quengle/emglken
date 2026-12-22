@@ -5,6 +5,7 @@
    snapshots. saves the game names go to the player's saves folder */
 
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/random.h>
@@ -51,9 +52,17 @@ static const snapshot_t *undo_pending;
 /* magnetic windows games (version 4) start with pictures off: a fresh start types GRAPHICS first, and its reply
    is cut. the game keeps the setting: saves and continues have it, and GRAPHICS typed again turns them off */
 static int graphics_fed, swallow_output;
+/* the random generator's state before that GRAPHICS (the first field of the a-line state): put back after it, so
+   the game's random events run as from a start without it, as on the original, where nobody typed it */
+static int32_t random_before_graphics;
+static int graphics_random_saved;
+
+/* -seed n (test runs): dMagnetic seeded as the native walkthrough harness seeds it, so its routes carry over */
+static unsigned int fixed_seed;
 
 glkunix_argumentlist_t glkunix_arguments[] = {
     { "-title", glkunix_arg_ValueFollows, "-title: the game's title, for the status line" },
+    { "-seed", glkunix_arg_NumberValue, "-seed NUM: fixed random seed (test runs)" },
     { "", glkunix_arg_ValueFollows, "filename: the game's .mag file" },
     { NULL, glkunix_arg_End, NULL }
 };
@@ -63,6 +72,7 @@ int glkunix_startup_code(glkunix_startup_t *data)
     int i;
     for (i = 1; i < data->argc; i++) {
         if (strcmp(data->argv[i], "-title") == 0 && i + 1 < data->argc) game_title = data->argv[++i];
+        else if (strcmp(data->argv[i], "-seed") == 0 && i + 1 < data->argc) fixed_seed = (unsigned int)atol(data->argv[++i]);
         else game_path = data->argv[i];
     }
     return game_path != NULL;
@@ -313,9 +323,21 @@ static int cb_input(void *context, int *len, char *string)
     (void)context;
 
     swallow_output = 0;
+    if (graphics_random_saved) {
+        void *p;
+        int n;
+        graphics_random_saved = 0;
+        if (dMagnetic_quengle_getLineAState(engine, &p, &n) == DMAGNETIC_OK) memcpy(p, &random_before_graphics, sizeof random_before_graphics);
+    }
     if (!graphics_fed) {
         graphics_fed = 1;
         if (!continued && game_version >= 4 && gfx_size) {
+            void *p;
+            int n;
+            if (dMagnetic_quengle_getLineAState(engine, &p, &n) == DMAGNETIC_OK) {
+                memcpy(&random_before_graphics, p, sizeof random_before_graphics);
+                graphics_random_saved = 1;
+            }
             strcpy(string, "graphics\n");
             *len = (int)strlen(string);
             swallow_output = 1;
@@ -415,6 +437,7 @@ static int cb_load(void *context, char *filename, void *ptr, int len)
 static unsigned int page_seed(void)
 {
     unsigned int seed = 0;
+    if (fixed_seed) return fixed_seed;
     getentropy(&seed, sizeof seed);
     seed &= 0x7fffffff;
     return seed ? seed : 1;
