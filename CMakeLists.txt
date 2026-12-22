@@ -100,14 +100,17 @@ emglken_vm(magnetic)
 target_compile_definitions(magnetic PRIVATE MAGNETIC_GLKUNIX QUENGLE)
 target_compile_options(magnetic PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/src/quengle-magstdio.h -Wno-implicit-function-declaration)
 
-# quengle: magnetic scrolls by dMagnetic (thomas dettbarn, BSD-2, dmagnetic/), with quengle's own glk front end:
-# no GPL code, so no permission needed from magnetic 2.3's authors. autosave in src/quengle-dmagnetic.c
+# quengle: magnetic scrolls by dMagnetic2 (thomas dettbarn, BSD-2, the dmagnetic2 submodule: quengle's fork, branch
+# jb/quengle), with quengle's own glk front end: no GPL code, so no permission needed from magnetic 2.3's authors.
+# autosave in src/quengle-dmagnetic.c
 add_executable(dmagnetic)
-add_sources(dmagnetic "dmagnetic/"
-    SRCS dMagnetic.c linea/linea.c linea/gfx1loader.c linea/gfx2loader.c
-        vm68k/vm68k.c vm68k/vm68k_decode.c vm68k/vm68k_loadstore.c)
+add_sources(dmagnetic "dmagnetic2/software/backends/engine/"
+    SRCS dMagnetic2_engine.c dMagnetic2_engine_linea.c dMagnetic2_engine_linea_textconversion.c dMagnetic2_engine_vm68k.c dMagnetic2_engine_vm68k_decode.c dMagnetic2_engine_vm68k_loadstore.c)
+add_sources(dmagnetic "dmagnetic2/software/backends/graphics/"
+    SRCS dMagnetic2_animations_magwin.c dMagnetic2_graphics.c dMagnetic2_pictures.c dMagnetic2_pictures_amstrad_cpc.c dMagnetic2_pictures_appleii.c dMagnetic2_pictures_atarixl.c dMagnetic2_pictures_c64.c dMagnetic2_pictures_gfx.c dMagnetic2_pictures_magwin.c dMagnetic2_pictures_msdos.c)
 target_sources(dmagnetic PRIVATE src/quengle-dmagnetic.c src/quengle-picture.c)
-target_include_directories(dmagnetic PRIVATE dmagnetic dmagnetic/include dmagnetic/vm68k dmagnetic/linea)
+target_include_directories(dmagnetic PRIVATE dmagnetic2/software/include dmagnetic2/software/backends
+    dmagnetic2/software/backends/shared)
 emglken_vm(dmagnetic)
 
 # quengle: level 9 by level 9 computing's own interpreter (qlevel9/: l9dev's c translation of their 68000 a-code

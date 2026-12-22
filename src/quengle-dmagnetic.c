@@ -1,8 +1,10 @@
-/* quengle: a glk front end for dMagnetic (thomas dettbarn's magnetic scrolls interpreter, BSD-2, in dmagnetic/),
-   in place of magnetic 2.3's (karlsson et al., GPL-2) and its glk port. the game's text goes to a buffer window,
-   its headline (the room's name) to a one-line status window, its pictures as png images to a graphics window
-   above the text. autosave and continue: the vm and the a-line state at each line of input; undo from the same
-   snapshots. saves the game names go to the player's saves folder */
+/* quengle: a glk front end for dMagnetic2 (thomas dettbarn's magnetic scrolls interpreter, BSD-2, the dmagnetic2
+   submodule: quengle's fork, branch jb/quengle), in place of magnetic 2.3's (karlsson et al., GPL-2) and its glk
+   port. the game's text goes to a buffer window, its headline (the room's name) to a one-line status window, its
+   pictures as png images to a graphics window above the text. the engine runs as magnetic 2.3 does (its random
+   timing and its count of what's carried), so walkthroughs made there play the same. autosave and continue: the
+   engine's state at each line of input; undo from the same snapshots. saves the game names go to the player's
+   saves folder */
 
 #include <stdio.h>
 #include <stdint.h>
@@ -12,21 +14,24 @@
 
 #include "glk.h"
 #include "glkstart.h"
-#include "dMagnetic.h"
-#include "vm68k_datatypes.h"
+#include "dMagnetic2_errorcodes.h"
+#include "dMagnetic2_engine.h"
+#include "dMagnetic2_graphics.h"
 #include "quengle-picture.h"
 
-#define ALIGNMENT 64
 #define READ_CHUNK 65536
 #define UNDO_DEPTH 8
+/* the engine's picture numbers that aren't one (dMagnetic2_engine_linea.h) */
+#define NO_PICTURE -1
+#define PICTURE_NAME -2
 
 static const char *autosave_path = "/autosave/dmagnetic.sav";
-static const char autosave_magic[8] = "QDMAG001";
+static const char autosave_magic[8] = "QDMAG002";
 
 static char *game_path;
 static unsigned char *mag, *gfx;
 static glui32 mag_size, gfx_size;
-static void *engine;
+static void *engine, *graphics;
 
 static winid_t main_window, status_window;
 static char status_text[256];
@@ -37,27 +42,22 @@ static int game_version;
 
 /* the picture showing and its window */
 static quengle_picture_t picture;
+static tdMagnetic2_canvas_small canvas;
 
-/* each turn's state: the vm (pc back on the instruction that asked for input) and the a-line state */
-typedef struct {
-    unsigned char *vm;
-    unsigned char *linea;
-} snapshot_t;
-static int vm_size, linea_size;
-static snapshot_t undo[UNDO_DEPTH];
+/* each turn's state, taken where the game waits for a line: put back, it asks again */
+static int state_size;
+static unsigned char *undo[UNDO_DEPTH];
 static int undo_count, undo_next;
 static int continued;
-/* an undo waits for the input instruction to finish: it writes registers after asking, even when nothing was read */
-static const snapshot_t *undo_pending;
 /* magnetic windows games (version 4) start with pictures off: a fresh start types GRAPHICS first, and its reply
    is cut. the game keeps the setting: saves and continues have it, and GRAPHICS typed again turns them off */
 static int graphics_fed, swallow_output;
-/* the random generator's state before that GRAPHICS (the first field of the a-line state): put back after it, so
-   the game's random events run as from a start without it, as on the original, where nobody typed it */
-static int32_t random_before_graphics;
+/* the random generator's state before that GRAPHICS: put back after it, so the game's random events run as from a
+   start without it, as on the original, where nobody typed it */
+static unsigned int random_before_graphics;
 static int graphics_random_saved;
 
-/* -seed n (test runs): dMagnetic seeded as the native walkthrough harness seeds it, so its routes carry over */
+/* -seed n (test runs): the engine seeded as the native walkthrough harnesses seed it, so their routes carry over */
 static unsigned int fixed_seed;
 
 glkunix_argumentlist_t glkunix_arguments[] = {
@@ -152,27 +152,35 @@ static unsigned char *put32be(unsigned char *p, glui32 v)
     return p + 4;
 }
 
-static int cb_picture(void *context, tdMagneticPicture *pic, char *picname, int mode)
+/* the picture the engine names now: by number before version 4, by name from then. none: the window goes */
+static void picture_update(void)
 {
-    glui32 palette[16];
-    int i;
-    (void)context;
-    (void)picname;
-    if (!pic || mode == 0) {
-        /* the game turned pictures off */
+    glui32 palette[DMAGNETIC2_GRAPHICS_MAX_COLORS];
+    int num, i, animated = 0;
+    char *name = NULL;
+    dMagnetic2_engine_get_picture_num(engine, &num);
+    if (num == PICTURE_NAME) dMagnetic2_engine_get_picture_name(engine, &name);
+    if (num == NO_PICTURE || (num == PICTURE_NAME && (!name || !name[0]))) {
         quengle_picture_close(&picture);
-        return 0;
+        return;
     }
-    if (!glk_gestalt(gestalt_Graphics, 0) || pic->width <= 0 || pic->height <= 0) return 0;
+    if (!graphics || !glk_gestalt(gestalt_Graphics, 0)) return;
+    canvas.flags = 0;
+    if (num == PICTURE_NAME) {
+        /* a magnetic windows animation: its first frame */
+        if (dMagnetic2_graphics_decode_by_picname(graphics, name, &canvas, NULL, &animated) != DMAGNETIC2_OK) return;
+    } else if (dMagnetic2_graphics_decode_by_picnum(graphics, num, &canvas, NULL) != DMAGNETIC2_OK) {
+        return;
+    }
+    if (!(canvas.flags & DMAGNETIC2_GRAPHICS_RENDER_FLAG_VALID) || canvas.width <= 0 || canvas.height <= 0) return;
     /* 10 bits a channel */
-    for (i = 0; i < 16; i++)
-        palette[i] = (glui32)(PICTURE_GET_RED(pic->palette[i]) * 255 / PICTURE_MAX_RGB_VALUE) << 16
-                   | (glui32)(PICTURE_GET_GREEN(pic->palette[i]) * 255 / PICTURE_MAX_RGB_VALUE) << 8
-                   | (glui32)(PICTURE_GET_BLUE(pic->palette[i]) * 255 / PICTURE_MAX_RGB_VALUE);
-    for (i = 0; i < pic->width * pic->height; i++) pic->pixels[i] &= 0x0f;
-    quengle_picture_show(&picture, main_window, quengle_picture_image((unsigned char *)pic->pixels, pic->width,
-                         pic->height, palette, 16), (glui32)pic->width, (glui32)pic->height);
-    return 0;
+    for (i = 0; i < DMAGNETIC2_GRAPHICS_MAX_COLORS; i++)
+        palette[i] = (glui32)(DMAGNETIC2_PICTURE_GET_RED(canvas.rgb[i]) * 255 / DMAGNETIC2_PICTURE_RGB_CHANNEL_MASK) << 16
+                   | (glui32)(DMAGNETIC2_PICTURE_GET_GREEN(canvas.rgb[i]) * 255 / DMAGNETIC2_PICTURE_RGB_CHANNEL_MASK) << 8
+                   | (glui32)(DMAGNETIC2_PICTURE_GET_BLUE(canvas.rgb[i]) * 255 / DMAGNETIC2_PICTURE_RGB_CHANNEL_MASK);
+    for (i = 0; i < canvas.width * canvas.height; i++) canvas.pixels[i] &= 0x0f;
+    quengle_picture_show(&picture, main_window, quengle_picture_image(canvas.pixels, canvas.width, canvas.height,
+                         palette, DMAGNETIC2_GRAPHICS_MAX_COLORS), (glui32)canvas.width, (glui32)canvas.height);
 }
 
 /* ---- text */
@@ -195,52 +203,16 @@ static void text_put(const char *text)
     }
 }
 
-static int cb_output(void *context, char *headline, char *text, char *picname)
+/* the windows magnetic windows opens (hints, items, map, compass) aren't here: the game's command gets an answer,
+   as magnetic 2.3 gives one without them */
+static void window_request(void)
 {
-    (void)context;
-    (void)picname;
-    if (headline && headline[0] && strcmp(headline, status_text) != 0) {
-        snprintf(status_text, sizeof status_text, "%s", headline);
-        status_draw();
-    }
-    if (text && text[0] && !swallow_output) text_put(text);
-    return 0;
+    int which;
+    dMagnetic2_engine_get_window_request(engine, &which);
+    text_put(which == 4 ? "[The hints are under Documents on the game's page.]\n" : "[This function is not supported.]\n");
 }
 
 /* ---- autosave, continue, undo */
-
-static int state_sizes(void)
-{
-    void *p;
-    if (dMagnetic_getVM(engine, &p, &vm_size) != DMAGNETIC_OK) return 0;
-    if (dMagnetic_quengle_getLineAState(engine, &p, &linea_size) != DMAGNETIC_OK) return 0;
-    return vm_size > 0 && linea_size > 0;
-}
-
-/* the state now, the vm's pc back on the instruction asking for input: put back, it asks again */
-static void state_take(snapshot_t *snap)
-{
-    void *vm, *linea;
-    int n;
-    if (!snap->vm) snap->vm = malloc(vm_size);
-    if (!snap->linea) snap->linea = malloc(linea_size);
-    if (!snap->vm || !snap->linea) return;
-    dMagnetic_getVM(engine, &vm, &n);
-    memcpy(snap->vm, vm, vm_size);
-    ((tVM68k *)snap->vm)->pcr -= 2;
-    dMagnetic_quengle_getLineAState(engine, &linea, &n);
-    memcpy(snap->linea, linea, linea_size);
-}
-
-static void state_put(const snapshot_t *snap)
-{
-    void *vm, *linea;
-    int n;
-    dMagnetic_getVM(engine, &vm, &n);
-    memcpy(vm, snap->vm, vm_size);
-    dMagnetic_quengle_getLineAState(engine, &linea, &n);
-    memcpy(linea, snap->linea, linea_size);
-}
 
 static strid_t autosave_stream(glui32 mode)
 {
@@ -268,42 +240,34 @@ static int get32(strid_t s, glui32 *v)
     return 1;
 }
 
-static void autosave(const snapshot_t *snap)
+static void autosave(const unsigned char *state)
 {
     strid_t s = autosave_stream(filemode_Write);
     if (!s) return;
     glk_put_buffer_stream(s, (char *)autosave_magic, 8);
-    put32(s, (glui32)vm_size);
-    glk_put_buffer_stream(s, (char *)snap->vm, vm_size);
-    put32(s, (glui32)linea_size);
-    glk_put_buffer_stream(s, (char *)snap->linea, linea_size);
-    put32(s, picture.image ? 1 : 0);
+    put32(s, (glui32)state_size);
+    glk_put_buffer_stream(s, (char *)state, state_size);
     glk_stream_close(s, NULL);
 }
 
 /* 1 when the game continues from the autosave. one that doesn't fit this build is ignored */
 static int autosave_restore(void)
 {
-    snapshot_t snap = { NULL, NULL };
-    glui32 size, shown = 0;
+    unsigned char *state = malloc(state_size);
+    glui32 size;
     char magic[8];
     int ok = 0;
     strid_t s = autosave_stream(filemode_Read);
-    if (!s) return 0;
-    snap.vm = malloc(vm_size);
-    snap.linea = malloc(linea_size);
-    if (snap.vm && snap.linea && glk_get_buffer_stream(s, magic, 8) == 8 && memcmp(magic, autosave_magic, 8) == 0
-        && get32(s, &size) && size == (glui32)vm_size && glk_get_buffer_stream(s, (char *)snap.vm, size) == size
-        && get32(s, &size) && size == (glui32)linea_size
-        && glk_get_buffer_stream(s, (char *)snap.linea, size) == size && get32(s, &shown)) {
-        state_put(&snap);
+    if (s && state && glk_get_buffer_stream(s, magic, 8) == 8 && memcmp(magic, autosave_magic, 8) == 0
+        && get32(s, &size) && size == (glui32)state_size
+        && glk_get_buffer_stream(s, (char *)state, size) == size
+        && dMagnetic2_engine_set_state(engine, state_size, state) == DMAGNETIC2_OK) {
         ok = 1;
     }
-    glk_stream_close(s, NULL);
-    free(snap.vm);
-    free(snap.linea);
+    if (s) glk_stream_close(s, NULL);
+    free(state);
     /* the picture up then: the replayed screen's copy names an image this session doesn't have */
-    if (ok && shown) dMagnetic_quengle_redrawPicture(engine);
+    if (ok) picture_update();
     return ok;
 }
 
@@ -315,39 +279,33 @@ static int is_undo(const char *line, glui32 len)
         && (line[3] | 0x20) == 'o';
 }
 
-static int cb_input(void *context, int *len, char *string)
+/* the game waits for a line: the player's, or GRAPHICS at a magnetic windows start, or undo puts an earlier turn
+   back (which waits again) */
+static void input(void)
 {
     static char line[256];
     event_t ev;
-    snapshot_t *now;
-    (void)context;
+    unsigned char *now;
+    int used;
 
     swallow_output = 0;
     if (graphics_random_saved) {
-        void *p;
-        int n;
         graphics_random_saved = 0;
-        if (dMagnetic_quengle_getLineAState(engine, &p, &n) == DMAGNETIC_OK) memcpy(p, &random_before_graphics, sizeof random_before_graphics);
+        dMagnetic2_engine_set_random_seed(engine, random_before_graphics);
     }
     if (!graphics_fed) {
         graphics_fed = 1;
         if (!continued && game_version >= 4 && gfx_size) {
-            void *p;
-            int n;
-            if (dMagnetic_quengle_getLineAState(engine, &p, &n) == DMAGNETIC_OK) {
-                memcpy(&random_before_graphics, p, sizeof random_before_graphics);
-                graphics_random_saved = 1;
-            }
-            strcpy(string, "graphics\n");
-            *len = (int)strlen(string);
+            dMagnetic2_engine_get_random_seed(engine, &random_before_graphics);
+            graphics_random_saved = 1;
             swallow_output = 1;
-            return 0;
+            dMagnetic2_engine_new_input(engine, 9, "graphics\n", &used);
+            return;
         }
     }
 
-    now = &undo[undo_next];
-    state_take(now);
-    if (now->vm && now->linea) {
+    now = undo[undo_next];
+    if (now && dMagnetic2_engine_get_state(engine, &state_size, now) == DMAGNETIC2_OK) {
         autosave(now);
         undo_next = (undo_next + 1) % UNDO_DEPTH;
         if (undo_count < UNDO_DEPTH) undo_count++;
@@ -368,21 +326,17 @@ static int cb_input(void *context, int *len, char *string)
             glk_put_string_stream(glk_window_get_stream(main_window), "You can't undo any further.\n\n>");
             continue;
         }
-        /* the turn before: the next ask snapshots it again, into the same slot */
+        /* the turn before: its wait asks again, and snapshots it into the same slot */
         undo_count -= 2;
         undo_next = (undo_next + UNDO_DEPTH - 2) % UNDO_DEPTH;
-        undo_pending = &undo[undo_next];
+        dMagnetic2_engine_set_state(engine, state_size, undo[undo_next]);
+        picture_update();
         glk_put_string_stream(glk_window_get_stream(main_window), "The last move is undone.\n\n>");
-        /* nothing read; then the run loop puts the vm back on the instruction that asked, that turn */
-        *len = 0;
-        return 0;
+        return;
     }
     newlines = 1;
     line[ev.val1] = '\n';
-    line[ev.val1 + 1] = 0;
-    *len = (int)ev.val1 + 1;
-    memcpy(string, line, (size_t)*len + 1);
-    return 0;
+    dMagnetic2_engine_new_input(engine, (int)ev.val1 + 1, line, &used);
 }
 
 /* ---- saves the game asks for */
@@ -409,25 +363,19 @@ static strid_t save_stream(const char *name, glui32 mode)
     return s;
 }
 
-static int cb_save(void *context, char *filename, void *ptr, int len)
+static void save_or_load(int saving)
 {
-    strid_t s = save_stream(filename, filemode_Write);
-    (void)context;
-    if (!s) return -1;
-    glk_put_buffer_stream(s, ptr, (glui32)len);
+    unsigned char *data;
+    char *name;
+    int len;
+    strid_t s;
+    dMagnetic2_engine_get_gamedata(engine, &data, &len);
+    dMagnetic2_engine_get_filename(engine, &name);
+    s = save_stream(name, saving ? filemode_Write : filemode_Read);
+    if (!s) return;
+    if (saving) glk_put_buffer_stream(s, (char *)data, (glui32)len);
+    else glk_get_buffer_stream(s, (char *)data, (glui32)len);
     glk_stream_close(s, NULL);
-    return 0;
-}
-
-static int cb_load(void *context, char *filename, void *ptr, int len)
-{
-    strid_t s = save_stream(filename, filemode_Read);
-    glui32 n;
-    (void)context;
-    if (!s) return -1;
-    n = glk_get_buffer_stream(s, ptr, (glui32)len);
-    glk_stream_close(s, NULL);
-    return n == (glui32)len ? 0 : -1;
 }
 
 /* ---- the run */
@@ -445,28 +393,38 @@ static unsigned int page_seed(void)
 
 static int engine_start(void)
 {
-    int bytes;
-    /* dMagnetic keeps pointers into the game's bytes and changes them: a fresh copy for each start */
-    static unsigned char *mag_copy;
+    int bytes, i;
     if (!engine) {
-        if (dMagnetic_getsize(&bytes, ALIGNMENT) != DMAGNETIC_OK || !(engine = malloc(bytes))) return 0;
+        if (dMagnetic2_engine_get_size(&bytes) != DMAGNETIC2_OK || !(engine = malloc(bytes))) return 0;
     }
-    if (!mag_copy && !(mag_copy = malloc(mag_size))) return 0;
-    memcpy(mag_copy, mag, mag_size);
-    if (dMagnetic_init(engine, ALIGNMENT, mag_copy, (int)mag_size, gfx, (int)gfx_size) != DMAGNETIC_OK) return 0;
-    dMagnetic_configrandom(engine, 0, page_seed());
-    dMagnetic_getGameVersion(engine, &game_version);
-    dMagnetic_setCBnewOutput(engine, cb_output, NULL);
-    dMagnetic_setCBinputString(engine, cb_input, NULL);
-    dMagnetic_setCBdrawPicture(engine, cb_picture, NULL);
-    dMagnetic_setCBsaveGame(engine, cb_save, NULL);
-    dMagnetic_setCBloadGame(engine, cb_load, NULL);
-    return state_sizes();
+    if (dMagnetic2_engine_init(engine) != DMAGNETIC2_OK || dMagnetic2_engine_set_mag(engine, mag) != DMAGNETIC2_OK)
+        return 0;
+    dMagnetic2_engine_set_random_seed(engine, page_seed());
+    /* as magnetic 2.3 runs them: walkthroughs made there play the same */
+    dMagnetic2_engine_set_random_per_char(engine, 1);
+    dMagnetic2_engine_set_carried_as_magnetic23(engine, 1);
+    game_version = mag[13];
+    if (dMagnetic2_engine_get_state(engine, &state_size, NULL) != DMAGNETIC2_OK) return 0;
+    for (i = 0; i < UNDO_DEPTH; i++)
+        if (!undo[i] && !(undo[i] = malloc(state_size))) return 0;
+    return 1;
+}
+
+static void graphics_start(void)
+{
+    int bytes;
+    if (!gfx_size || dMagnetic2_graphics_getsize(&bytes) != DMAGNETIC2_OK || !(graphics = malloc(bytes))) return;
+    if (dMagnetic2_graphics_init(graphics) != DMAGNETIC2_OK
+        || dMagnetic2_graphics_set_gfx(graphics, gfx, (int)gfx_size) != DMAGNETIC2_OK) {
+        free(graphics);
+        graphics = NULL;
+    }
 }
 
 void glk_main(void)
 {
     char *gfx_path;
+    unsigned int status;
     int result;
 
     main_window = glk_window_open(0, 0, 0, wintype_TextBuffer, 0);
@@ -483,6 +441,7 @@ void glk_main(void)
     if (gfx_path) gfx = read_file(gfx_path, &gfx_size);
     free(gfx_path);
     if (!gfx) gfx_size = 0;
+    graphics_start();
 
     if (!engine_start()) {
         glk_put_string("The game couldn't be started.\n");
@@ -492,25 +451,43 @@ void glk_main(void)
     status_draw();
 
     for (;;) {
-        do {
-            result = dMagnetic_singleStep(engine);
-            if (undo_pending) {
-                state_put(undo_pending);
-                undo_pending = NULL;
+        result = dMagnetic2_engine_process(engine, 0, &status);
+        if (status & DMAGNETIC2_ENGINE_STATUS_NEW_TITLE) {
+            char *title;
+            dMagnetic2_engine_get_title(engine, &title);
+            if (title[0] && strcmp(title, status_text) != 0) {
+                snprintf(status_text, sizeof status_text, "%s", title);
+                status_draw();
             }
-        } while (result == DMAGNETIC_OK);
-        if (result != DMAGNETIC_OK_RESTART) break;
-        glk_window_clear(main_window);
-        status_text[0] = 0;
-        status_draw();
-        quengle_picture_close(&picture);
-        undo_count = 0;
-        /* a restarted game is a fresh start: its pictures off again */
-        graphics_fed = 0;
-        continued = 0;
-        newlines = 1;
-        if (!engine_start()) break;
+        }
+        if (status & DMAGNETIC2_ENGINE_STATUS_NEW_TEXT) {
+            char *text;
+            dMagnetic2_engine_get_text(engine, &text);
+            if (text[0] && !swallow_output) text_put(text);
+        }
+        if (status & (DMAGNETIC2_ENGINE_STATUS_NEW_PICTURE_NUM | DMAGNETIC2_ENGINE_STATUS_NEW_PICTURE_NAME))
+            picture_update();
+        if (status & DMAGNETIC2_ENGINE_STATUS_WINDOW) window_request();
+        if (status & (DMAGNETIC2_ENGINE_STATUS_SAVE | DMAGNETIC2_ENGINE_STATUS_LOAD))
+            save_or_load((status & DMAGNETIC2_ENGINE_STATUS_SAVE) != 0);
+        if (result != DMAGNETIC2_OK) {
+            glk_put_string_stream(glk_window_get_stream(main_window), "\n[The game stopped: an instruction this interpreter doesn't know.]\n");
+            break;
+        }
+        if (status & DMAGNETIC2_ENGINE_STATUS_QUIT) break;
+        if (status & DMAGNETIC2_ENGINE_STATUS_RESTART) {
+            glk_window_clear(main_window);
+            status_text[0] = 0;
+            status_draw();
+            quengle_picture_close(&picture);
+            undo_count = 0;
+            /* a restarted game is a fresh start: its pictures off again */
+            graphics_fed = 0;
+            continued = 0;
+            newlines = 1;
+            if (!engine_start()) break;
+            continue;
+        }
+        if (status & DMAGNETIC2_ENGINE_STATUS_WAITING_FOR_INPUT) input();
     }
-    if (result == DMAGNETIC_NOK_UNKNOWN_INSTRUCTION)
-        glk_put_string_stream(glk_window_get_stream(main_window), "\n[The game stopped: an instruction this interpreter doesn't know.]\n");
 }

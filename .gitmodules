@@ -19,3 +19,7 @@
 [submodule "tads"]
 	path = tads
 	url = ../tads-runner.git
+[submodule "dmagnetic2"]
+	path = dmagnetic2
+	url = https://github.com/jeremybernstein/dMagnetic2.git
+	branch = jb/quengle
