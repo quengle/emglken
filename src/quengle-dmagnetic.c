@@ -189,17 +189,38 @@ static void picture_update(void)
    several, magnetic 2.3 let one through) */
 static int newlines = 1;
 
+/* a ">" ending the text so far: held until more text or the wait for a line, so a note of ours that the game's
+   last command brings (a window it opened) goes above the prompt, not after it */
+static int prompt_held;
+
+static void put_char(strid_t s, char c)
+{
+    if (c == '\n') {
+        if (newlines >= 2) return;
+        newlines++;
+    } else {
+        newlines = 0;
+    }
+    glk_put_char_stream(s, (unsigned char)c);
+}
+
+static void prompt_flush(void)
+{
+    if (!prompt_held) return;
+    prompt_held = 0;
+    put_char(glk_window_get_stream(main_window), '>');
+}
+
 static void text_put(const char *text)
 {
     strid_t s = glk_window_get_stream(main_window);
+    if (*text) prompt_flush();
     for (; *text; text++) {
-        if (*text == '\n') {
-            if (newlines >= 2) continue;
-            newlines++;
-        } else {
-            newlines = 0;
+        if (*text == '>' && text[1] == 0) {
+            prompt_held = 1;
+            break;
         }
-        glk_put_char_stream(s, (unsigned char)*text);
+        put_char(s, *text);
     }
 }
 
@@ -209,7 +230,11 @@ static void window_request(void)
 {
     int which;
     dMagnetic2_engine_get_window_request(engine, &which);
+    int held = prompt_held;
+    prompt_held = 0;
     text_put(which == 4 ? "[The hints are under Documents on the game's page.]\n" : "[This function is not supported.]\n");
+    /* the game's prompt after it, on a line of its own as after any answer */
+    if (held) text_put("\n>");
 }
 
 /* ---- autosave, continue, undo */
@@ -288,6 +313,7 @@ static void input(void)
     unsigned char *now;
     int used;
 
+    prompt_flush();
     swallow_output = 0;
     if (graphics_random_saved) {
         graphics_random_saved = 0;
@@ -471,10 +497,14 @@ void glk_main(void)
         if (status & (DMAGNETIC2_ENGINE_STATUS_SAVE | DMAGNETIC2_ENGINE_STATUS_LOAD))
             save_or_load((status & DMAGNETIC2_ENGINE_STATUS_SAVE) != 0);
         if (result != DMAGNETIC2_OK) {
+            prompt_flush();
             glk_put_string_stream(glk_window_get_stream(main_window), "\n[The game stopped: an instruction this interpreter doesn't know.]\n");
             break;
         }
-        if (status & DMAGNETIC2_ENGINE_STATUS_QUIT) break;
+        if (status & DMAGNETIC2_ENGINE_STATUS_QUIT) {
+            prompt_flush();
+            break;
+        }
         if (status & DMAGNETIC2_ENGINE_STATUS_RESTART) {
             glk_window_clear(main_window);
             status_text[0] = 0;
