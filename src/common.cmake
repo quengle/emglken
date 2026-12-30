@@ -40,6 +40,9 @@ function(emglken_vm target)
         # Optimisations
         -sTEXTDECODER=2
     )
+    # quengle: longjmp and exceptions after a wait leaked stack (see the script)
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND python3 ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/invoke-stack.py $<TARGET_FILE:${target}>)
     # For debugging "null function or function signature mismatch" errors (but this requires lots of RAM)
     #target_compile_options(${target} PRIVATE -fsanitize=undefined)
     #target_link_options(${target} PRIVATE -fsanitize=undefined)
